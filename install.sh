@@ -14,6 +14,7 @@ DOCKER_UI="${QUIXIGATE_UI:-0}"
 DOCKER_MASTER_KEY="${QUIXIGATE_MASTER_KEY:-}"
 DOCKER_IMAGE="${QUIXIGATE_IMAGE:-ghcr.io/quixiai/quixigate:latest}"
 DOCKER_NAME="${QUIXIGATE_CONTAINER_NAME:-quixigate}"
+SYSTEM_INSTALL=0
 
 log() {
   printf '==> %s\n' "$*"
@@ -70,8 +71,12 @@ while [ "$#" -gt 0 ]; do
       DOCKER_IMAGE="${1#*=}"
       shift
       ;;
+    --system)
+      SYSTEM_INSTALL=1
+      shift
+      ;;
     -h|--help)
-      printf 'Usage: install.sh [--docker] [--port PORT] [--bind HOST] [--ui] [--master-key KEY]\n'
+      printf 'Usage: install.sh [--docker] [--port PORT] [--bind HOST] [--ui] [--master-key KEY] [--system]\n'
       exit 0
       ;;
     *)
@@ -95,20 +100,21 @@ case "$ARCH" in
   *)             ARCH_TRIPLE="" ;;
 esac
 
-# Resolve production install target:
+# Resolve user-scoped install target (never prompts for root/sudo unless --system is passed):
 # 1. Explicit QUIXIGATE_INSTALL_DIR override if set
-# 2. /usr/local/bin (standard macOS & Linux FHS path — directly if writable/root, or via sudo when available)
-# 3. $HOME/.local/bin fallback for unprivileged headless environments without sudo
+# 2. /usr/local/bin when running as root or when --system is explicitly requested
+# 3. $HOME/.local/bin by default (standard XDG per-user bin directory, zero sudo)
 USE_SUDO=0
 if [ -n "${QUIXIGATE_INSTALL_DIR:-}" ]; then
   INSTALL_DIR="$QUIXIGATE_INSTALL_DIR"
-elif [ -d "/usr/local/bin" ] && [ -w "/usr/local/bin" ]; then
-  INSTALL_DIR="/usr/local/bin"
 elif [ "$(id -u)" -eq 0 ]; then
   INSTALL_DIR="/usr/local/bin"
-elif command -v sudo >/dev/null 2>&1 && { sudo -n true 2>/dev/null || sh -c ': </dev/tty' 2>/dev/null; }; then
+elif [ "$SYSTEM_INSTALL" -eq 1 ]; then
   INSTALL_DIR="/usr/local/bin"
-  USE_SUDO=1
+  if [ ! -d "/usr/local/bin" ] || [ ! -w "/usr/local/bin" ]; then
+    command -v sudo >/dev/null 2>&1 || err "--system requires root or sudo to write to /usr/local/bin"
+    USE_SUDO=1
+  fi
 else
   INSTALL_DIR="$HOME/.local/bin"
 fi

@@ -54,7 +54,7 @@ quixigate burst enable
 quixigate run claude
 ```
 
-> Both installers verify SHA-256 checksums, install to `/usr/local/bin/quixigate` on macOS & Linux (`%LOCALAPPDATA%\Programs\QuixiGate\bin\quixigate.exe` — or `C:\Program Files\QuixiGate\bin` when elevated — on Windows), and fall back to `cargo install` if needed. Inspect [`install.sh`](install.sh), [`install.ps1`](install.ps1), or download macOS, Linux, and Windows archives directly from [Releases](https://github.com/QuixiAI/QuixiGate/releases/latest). Local inference requires a running model server (or a configured upstream).
+> Both installers verify SHA-256 checksums, install per-user without root to `~/.local/bin/quixigate` on macOS & Linux (`--system` for `/usr/local/bin/quixigate`) and `%LOCALAPPDATA%\Programs\QuixiGate\bin\quixigate.exe` on Windows, and fall back to `cargo install` if needed. Inspect [`install.sh`](install.sh), [`install.ps1`](install.ps1), or download macOS, Linux, and Windows archives directly from [Releases](https://github.com/QuixiAI/QuixiGate/releases/latest). Local inference requires a running model server (or a configured upstream).
 
 ## QuixiGate vs. LiteLLM Proxy
 
