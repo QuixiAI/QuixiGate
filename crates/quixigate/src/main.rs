@@ -211,6 +211,24 @@ enum Commands {
         gateway: String,
     },
 
+    /// Enable, disable, check, or open the embedded `/ui` Web UI on a local or Docker gateway.
+    Ui {
+        #[command(subcommand)]
+        action: Option<UiAction>,
+        /// Target QuixiGate gateway URL (e.g. `http://127.0.0.1:8420`).
+        #[arg(
+            short = 'g',
+            long,
+            global = true,
+            default_value = "http://127.0.0.1:4000",
+            env = "QUIXIGATE_URL"
+        )]
+        gateway: String,
+        /// Optional Master Key for remote or `--require-auth` gateways.
+        #[arg(short = 'k', long, global = true, env = "QUIXIGATE_MASTER_KEY")]
+        key: Option<String>,
+    },
+
     /// Run self-diagnostics on vault permissions, SQLite WAL health, seats, and local ports.
     Doctor {
         #[arg(long, default_value_t = 4000)]
@@ -297,6 +315,18 @@ enum BurstAction {
     Disable,
     /// Show current Cloud Burst status, OpenRouter seat health, and attribution headers.
     Status,
+}
+
+#[derive(Subcommand, Debug, Clone, Copy)]
+enum UiAction {
+    /// Enable the embedded `/ui` Web UI live on the running gateway (and persist to settings).
+    Enable,
+    /// Disable the embedded `/ui` Web UI live on the running gateway (and persist to settings).
+    Disable,
+    /// Show whether the embedded `/ui` Web UI is enabled.
+    Status,
+    /// Enable (if needed) and open the `/ui` Web UI in your default browser.
+    Open,
 }
 
 fn resolve_data_dir(cli_dir: Option<PathBuf>) -> PathBuf {
@@ -549,6 +579,19 @@ async fn main() -> anyhow::Result<()> {
         Commands::Burst { action, gateway } => {
             let (_vault, db) = open_db(&data_dir)?;
             cmd_burst(&db, action.unwrap_or(BurstAction::Status), &gateway).await?;
+        }
+        Commands::Ui {
+            action,
+            gateway,
+            key,
+        } => {
+            cmd_ui(
+                &data_dir,
+                action.unwrap_or(UiAction::Status),
+                &gateway,
+                key.as_deref(),
+            )
+            .await?;
         }
         Commands::Doctor { port } => {
             cmd_doctor(&data_dir, port).await?;
@@ -2232,6 +2275,146 @@ async fn cmd_burst(db: &Database, action: BurstAction, gateway_url: &str) -> any
             "  [TIP] Run `{} login openrouter` to connect an OpenRouter seat for live burst failover.",
             quixigate_core::brand::BIN_NAME
         );
+    }
+    Ok(())
+}
+
+async fn cmd_ui(
+    data_dir: &Path,
+    action: UiAction,
+    gateway_url: &str,
+    master_key: Option<&str>,
+) -> anyhow::Result<()> {
+    let gw = gateway_url.trim_end_matches('/');
+    let ui_url = format!("{gw}/ui");
+    let resolved_key = master_key
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| {
+            std::env::var("LITELLM_MASTER_KEY")
+                .ok()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+        });
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(3))
+        .build()?;
+
+    let call_gateway = |method: reqwest::Method, path: &str| {
+        let mut req = client.request(method, format!("{gw}{path}"));
+        if let Some(ref k) = resolved_key {
+            req = req.bearer_auth(k);
+        }
+        req
+    };
+
+    let (enabled, via_live) = match action {
+        UiAction::Enable | UiAction::Open => {
+            match call_gateway(reqwest::Method::POST, "/api/admin/ui/enable")
+                .send()
+                .await
+            {
+                Ok(resp) if resp.status().is_success() => (true, true),
+                Ok(resp)
+                    if resp.status() == reqwest::StatusCode::UNAUTHORIZED
+                        || resp.status() == reqwest::StatusCode::FORBIDDEN =>
+                {
+                    anyhow::bail!(
+                        "Gateway at {gw} rejected authentication ({}). Pass `--key <MASTER_KEY>` or set `QUIXIGATE_MASTER_KEY`.",
+                        resp.status()
+                    );
+                }
+                Ok(resp) => {
+                    let status = resp.status();
+                    let body = resp.text().await.unwrap_or_default();
+                    anyhow::bail!("Gateway at {gw} returned {status}: {body}");
+                }
+                Err(_) => {
+                    let (_vault, db) = open_db(data_dir)?;
+                    let mut settings = db.get_settings()?;
+                    settings.ui_enabled = true;
+                    db.update_settings(&settings)?;
+                    (true, false)
+                }
+            }
+        }
+        UiAction::Disable => {
+            match call_gateway(reqwest::Method::POST, "/api/admin/ui/disable")
+                .send()
+                .await
+            {
+                Ok(resp) if resp.status().is_success() => (false, true),
+                Ok(resp)
+                    if resp.status() == reqwest::StatusCode::UNAUTHORIZED
+                        || resp.status() == reqwest::StatusCode::FORBIDDEN =>
+                {
+                    anyhow::bail!(
+                        "Gateway at {gw} rejected authentication ({}). Pass `--key <MASTER_KEY>` or set `QUIXIGATE_MASTER_KEY`.",
+                        resp.status()
+                    );
+                }
+                Ok(resp) => {
+                    let status = resp.status();
+                    let body = resp.text().await.unwrap_or_default();
+                    anyhow::bail!("Gateway at {gw} returned {status}: {body}");
+                }
+                Err(_) => {
+                    let (_vault, db) = open_db(data_dir)?;
+                    let mut settings = db.get_settings()?;
+                    settings.ui_enabled = false;
+                    db.update_settings(&settings)?;
+                    (false, false)
+                }
+            }
+        }
+        UiAction::Status => {
+            match call_gateway(reqwest::Method::GET, "/api/admin/ui")
+                .send()
+                .await
+            {
+                Ok(resp) if resp.status().is_success() => {
+                    let val: serde_json::Value = resp.json().await.unwrap_or_default();
+                    let en = val
+                        .get("ui_enabled")
+                        .or_else(|| val.get("enabled"))
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    (en, true)
+                }
+                Ok(resp)
+                    if resp.status() == reqwest::StatusCode::UNAUTHORIZED
+                        || resp.status() == reqwest::StatusCode::FORBIDDEN =>
+                {
+                    anyhow::bail!(
+                        "Gateway at {gw} rejected authentication ({}). Pass `--key <MASTER_KEY>` or set `QUIXIGATE_MASTER_KEY`.",
+                        resp.status()
+                    );
+                }
+                _ => {
+                    let (_vault, db) = open_db(data_dir)?;
+                    (db.get_settings()?.ui_enabled, false)
+                }
+            }
+        }
+    };
+
+    let state_label = if enabled { "ENABLED" } else { "DISABLED" };
+    println!(
+        "{} Web UI: {state_label}{}",
+        quixigate_core::brand::BRAND_NAME,
+        if via_live {
+            ""
+        } else {
+            " (saved to local settings; no live gateway reached)"
+        }
+    );
+    if enabled {
+        println!("  URL : {ui_url}");
+    }
+    if matches!(action, UiAction::Open) && std::env::var("QUIXIGATE_NO_BROWSER").is_err() {
+        let _ = open::that(&ui_url);
     }
     Ok(())
 }

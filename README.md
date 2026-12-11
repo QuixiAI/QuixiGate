@@ -30,10 +30,10 @@ curl -fsSL https://raw.githubusercontent.com/QuixiAI/QuixiGate/main/install.sh |
 irm https://raw.githubusercontent.com/QuixiAI/QuixiGate/main/install.ps1 | iex
 ```
 
-**Docker (background daemon, no source code required — change `4000` to any host port):**
+**Install CLI + run as a Docker daemon (no source code required — change `8420` to any port):**
 
 ```bash
-docker run -d --name quixigate --restart unless-stopped -p 127.0.0.1:4000:4000 -v quixigate-data:/data ghcr.io/quixiai/quixigate:latest
+curl -fsSL https://raw.githubusercontent.com/QuixiAI/QuixiGate/main/install.sh | sh -s -- --docker --port 8420 --ui
 ```
 
 **Start & run:**
@@ -141,11 +141,12 @@ quixigate run ori --model @preset/code-reviewer
 
 All operations are API-driven, including full LiteLLM-compatible control-plane parity (`/key/*`, `/user/*`, `/customer/*` & `/end_user/*`, `/team/*`, `/budget/*`, `/tag/*`, `/access_group/*`, `/fallback*`, `/model/*`, `/credentials*`, `/v1/mcp/server*`, `/spend/*`, `/global/*`, `/audit/logs`, `/public/*`, and `/openapi.json`). Loopback and local Docker containers work out of the box. Remote access uses `sk-qx-…` virtual keys or OIDC/JWKS bearer tokens. `QUIXIGATE_MASTER_KEY` / `LITELLM_MASTER_KEY`, Azure `api-key`, and `x-litellm-*` headers are accepted natively.
 
-Toggle the embedded Command Center live:
+Toggle or open the embedded Command Center live from the CLI:
 
 ```bash
-curl -X POST http://127.0.0.1:4000/api/admin/ui/enable
-curl -X POST http://127.0.0.1:4000/config/ui -H "Content-Type: application/json" -d '{"enabled": false}'
+quixigate ui enable                # Enable live on http://127.0.0.1:4000/ui
+quixigate ui open                  # Enable (if needed) and open in browser
+quixigate ui disable               # Switch back to headless Management API mode
 ```
 
 ### 4. Running in the Background (No Docker Required)
@@ -173,7 +174,10 @@ quixigate service install --print
 For server/homelab/Kubernetes deployments that already run containers, a prebuilt multi-arch (`linux/amd64` & `linux/arm64`) image is published to GHCR—no source code download required:
 
 ```bash
-# Run as a background Docker daemon on any host port (e.g. 8420)
+# Install the CLI + start the Docker daemon on any host port (e.g. 8420) with the UI enabled
+curl -fsSL https://raw.githubusercontent.com/QuixiAI/QuixiGate/main/install.sh | sh -s -- --docker --port 8420 --ui
+
+# Or run the container directly (append `serve --ui` to enable the UI on startup)
 docker run -d --name quixigate --restart unless-stopped \
   -p 127.0.0.1:8420:4000 \
   -v quixigate-data:/data \
@@ -182,13 +186,13 @@ docker run -d --name quixigate --restart unless-stopped \
 # Or with Docker Compose
 QUIXIGATE_PORT=8420 docker compose up -d
 
-# Enable the embedded Web UI live once Docker is running, then open http://127.0.0.1:8420/ui
-curl -X POST http://127.0.0.1:8420/api/admin/ui/enable
-# (If running with `--require-auth` or from a remote host, add:
-#  -H "Authorization: Bearer <MASTER_KEY>" — see `docker logs quixigate` for the auto-generated key)
+# Toggle or open the Web UI anytime with the CLI (no curl needed)
+quixigate ui enable --gateway http://127.0.0.1:8420
+quixigate ui open   --gateway http://127.0.0.1:8420
+# (For remote or `--require-auth` gateways, pass `--key <MASTER_KEY>` or set `QUIXIGATE_MASTER_KEY`.)
 ```
 
-*(You can also enable the UI at container startup by appending `serve --ui` to `docker run`. See [`Dockerfile`](Dockerfile) and [`docker-compose.yml`](docker-compose.yml) to customize bind address, `QUIXIGATE_MASTER_KEY`, or host-side local runtime URLs.)*
+*(See [`Dockerfile`](Dockerfile) and [`docker-compose.yml`](docker-compose.yml) to customize bind address, `QUIXIGATE_MASTER_KEY`, or host-side local runtime URLs.)*
 
 ## How Traffic Flows
 

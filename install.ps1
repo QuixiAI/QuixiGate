@@ -133,4 +133,53 @@ if ($PersistedEntries -notcontains $NormInstall) {
     Write-Host "`nAdded $InstallDir to your $PathTarget PATH."
 }
 
-Write-Host "`nQuickstart:`n  quixigate serve`n  quixigate login openrouter"
+if ($env:QUIXIGATE_DOCKER -eq "1" -or $env:QUIXIGATE_DOCKER -eq "true") {
+    if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
+        throw "'docker' is not installed or not in PATH."
+    }
+    $DockerPort = if ($env:QUIXIGATE_PORT) { $env:QUIXIGATE_PORT } else { "4000" }
+    $DockerBind = if ($env:QUIXIGATE_BIND) { $env:QUIXIGATE_BIND } else { "127.0.0.1" }
+    $DockerImage = if ($env:QUIXIGATE_IMAGE) { $env:QUIXIGATE_IMAGE } else { "ghcr.io/quixiai/quixigate:latest" }
+    $DockerName = if ($env:QUIXIGATE_CONTAINER_NAME) { $env:QUIXIGATE_CONTAINER_NAME } else { "quixigate" }
+    $DockerUi = ($env:QUIXIGATE_UI -eq "1" -or $env:QUIXIGATE_UI -eq "true")
+
+    Write-Step "Pulling $DockerImage..."
+    & docker pull $DockerImage
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    $Existing = & docker ps -a --format "{{.Names}}" | Where-Object { $_ -eq $DockerName }
+    if ($Existing) {
+        Write-Step "Replacing existing container '$DockerName' (preserving quixigate-data volume)..."
+        & docker rm -f $DockerName | Out-Null
+    }
+
+    Write-Step "Starting QuixiGate Docker daemon on ${DockerBind}:${DockerPort}..."
+    $DockerArgs = @(
+        "run", "-d",
+        "--name", $DockerName,
+        "--restart", "unless-stopped",
+        "-p", "${DockerBind}:${DockerPort}:4000",
+        "-v", "quixigate-data:/data"
+    )
+    if ($env:QUIXIGATE_MASTER_KEY) {
+        $DockerArgs += @("-e", "QUIXIGATE_MASTER_KEY=$($env:QUIXIGATE_MASTER_KEY)")
+    }
+    $DockerArgs += $DockerImage
+    if ($DockerUi) {
+        $DockerArgs += @("serve", "--ui")
+    }
+    & docker @DockerArgs | Out-Null
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    $ProbeHost = if ($DockerBind -eq "0.0.0.0" -or $DockerBind -eq "::") { "127.0.0.1" } else { $DockerBind }
+    $GwUrl = "http://${ProbeHost}:${DockerPort}"
+    Write-Host "`nQuixiGate CLI installed and Docker daemon running at $GwUrl"
+    if ($DockerUi) {
+        Write-Host "  Web UI  : $GwUrl/ui"
+    } else {
+        Write-Host "  Web UI  : quixigate ui enable --gateway $GwUrl"
+    }
+    Write-Host "  Logs    : docker logs -f $DockerName"
+} else {
+    Write-Host "`nQuickstart:`n  quixigate serve`n  quixigate ui enable`n  quixigate login openrouter"
+}

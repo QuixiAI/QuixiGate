@@ -1,10 +1,19 @@
 #!/bin/sh
 # QuixiGate installer (https://github.com/QuixiAI/QuixiGate)
-# Usage: curl -fsSL https://raw.githubusercontent.com/QuixiAI/QuixiGate/main/install.sh | sh
+# Usage:
+#   curl -fsSL https://raw.githubusercontent.com/QuixiAI/QuixiGate/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/QuixiAI/QuixiGate/main/install.sh | sh -s -- --docker --port 8420 --ui
 set -eu
 
 REPO="${QUIXIGATE_REPO:-QuixiAI/QuixiGate}"
 VERSION="${QUIXIGATE_VERSION:-latest}"
+DOCKER_MODE="${QUIXIGATE_DOCKER:-0}"
+DOCKER_PORT="${QUIXIGATE_PORT:-4000}"
+DOCKER_BIND="${QUIXIGATE_BIND:-127.0.0.1}"
+DOCKER_UI="${QUIXIGATE_UI:-0}"
+DOCKER_MASTER_KEY="${QUIXIGATE_MASTER_KEY:-}"
+DOCKER_IMAGE="${QUIXIGATE_IMAGE:-ghcr.io/quixiai/quixigate:latest}"
+DOCKER_NAME="${QUIXIGATE_CONTAINER_NAME:-quixigate}"
 
 log() {
   printf '==> %s\n' "$*"
@@ -14,6 +23,62 @@ err() {
   printf 'error: %s\n' "$*" >&2
   exit 1
 }
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --docker)
+      DOCKER_MODE=1
+      shift
+      ;;
+    --port)
+      [ "$#" -ge 2 ] || err "--port requires a value"
+      DOCKER_PORT="$2"
+      shift 2
+      ;;
+    --port=*)
+      DOCKER_PORT="${1#*=}"
+      shift
+      ;;
+    --bind)
+      [ "$#" -ge 2 ] || err "--bind requires a value"
+      DOCKER_BIND="$2"
+      shift 2
+      ;;
+    --bind=*)
+      DOCKER_BIND="${1#*=}"
+      shift
+      ;;
+    --ui)
+      DOCKER_UI=1
+      shift
+      ;;
+    --master-key)
+      [ "$#" -ge 2 ] || err "--master-key requires a value"
+      DOCKER_MASTER_KEY="$2"
+      shift 2
+      ;;
+    --master-key=*)
+      DOCKER_MASTER_KEY="${1#*=}"
+      shift
+      ;;
+    --image)
+      [ "$#" -ge 2 ] || err "--image requires a value"
+      DOCKER_IMAGE="$2"
+      shift 2
+      ;;
+    --image=*)
+      DOCKER_IMAGE="${1#*=}"
+      shift
+      ;;
+    -h|--help)
+      printf 'Usage: install.sh [--docker] [--port PORT] [--bind HOST] [--ui] [--master-key KEY]\n'
+      exit 0
+      ;;
+    *)
+      err "Unknown option: $1"
+      ;;
+  esac
+done
 
 OS="$(uname -s)"
 ARCH="$(uname -m)"
@@ -116,4 +181,44 @@ case ":${PATH}:" in
     ;;
 esac
 
-printf '\nQuickstart:\n  quixigate serve\n  quixigate login openrouter\n'
+if [ "$DOCKER_MODE" = "1" ] || [ "$DOCKER_MODE" = "true" ]; then
+  command -v docker >/dev/null 2>&1 || err "'docker' is not installed or not in PATH"
+  log "Pulling ${DOCKER_IMAGE}..."
+  docker pull "$DOCKER_IMAGE"
+
+  if docker ps -a --format '{{.Names}}' | grep -qx "$DOCKER_NAME"; then
+    log "Replacing existing container '${DOCKER_NAME}' (preserving quixigate-data volume)..."
+    docker rm -f "$DOCKER_NAME" >/dev/null
+  fi
+
+  log "Starting QuixiGate Docker daemon on ${DOCKER_BIND}:${DOCKER_PORT}..."
+  set -- -d --name "$DOCKER_NAME" --restart unless-stopped \
+    -p "${DOCKER_BIND}:${DOCKER_PORT}:4000" \
+    -v quixigate-data:/data \
+    --add-host=host.docker.internal:host-gateway
+  if [ -n "$DOCKER_MASTER_KEY" ]; then
+    set -- "$@" -e "QUIXIGATE_MASTER_KEY=${DOCKER_MASTER_KEY}"
+  fi
+  if [ "$DOCKER_UI" = "1" ] || [ "$DOCKER_UI" = "true" ]; then
+    set -- "$@" "$DOCKER_IMAGE" serve --ui
+  else
+    set -- "$@" "$DOCKER_IMAGE"
+  fi
+  docker run "$@" >/dev/null
+
+  PROBE_HOST="$DOCKER_BIND"
+  if [ "$PROBE_HOST" = "0.0.0.0" ] || [ "$PROBE_HOST" = "::" ]; then
+    PROBE_HOST="127.0.0.1"
+  fi
+  GW_URL="http://${PROBE_HOST}:${DOCKER_PORT}"
+  printf '\nQuixiGate CLI installed and Docker daemon running at %s\n' "$GW_URL"
+  if [ "$DOCKER_UI" = "1" ] || [ "$DOCKER_UI" = "true" ]; then
+    printf '  Web UI  : %s/ui\n' "$GW_URL"
+  else
+    printf '  Web UI  : quixigate ui enable --gateway %s\n' "$GW_URL"
+  fi
+  printf '  Logs    : docker logs -f %s\n' "$DOCKER_NAME"
+  printf '  Status  : docker exec -it %s quixigate status\n' "$DOCKER_NAME"
+else
+  printf '\nQuickstart:\n  quixigate serve\n  quixigate ui enable\n  quixigate login openrouter\n'
+fi

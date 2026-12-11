@@ -44,7 +44,7 @@ pub struct ServeArgs {
     #[arg(long, env = "QUIXIGATE_MASTER_KEY")]
     pub master_key: Option<String>,
     /// Explicitly enable the optional `/ui` convenience Web UI.
-    #[arg(long, conflicts_with = "no_ui")]
+    #[arg(long, env = "QUIXIGATE_UI", conflicts_with = "no_ui")]
     pub ui: bool,
     /// Disable the `/ui` Web UI at runtime (LiteLLM parity: `--disable-admin-ui` / `DISABLE_ADMIN_UI=true`).
     #[arg(long, visible_alias = "disable-admin-ui")]
