@@ -1,0 +1,19 @@
+services:
+  quixigate:
+    image: ghcr.io/quixiai/quixigate:latest
+    container_name: quixigate
+    restart: unless-stopped
+    ports:
+      - "${QUIXIGATE_BIND:-127.0.0.1}:${QUIXIGATE_PORT:-4000}:4000"
+    environment:
+      - QUIXIGATE_MASTER_KEY
+      - QUIXIGATE_OLLAMA_URL
+      - QUIXIGATE_LLAMACPP_URL
+      - QUIXIGATE_LMSTUDIO_URL
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - quixigate-data:/data
+
+volumes:
+  quixigate-data:

@@ -1,0 +1,12 @@
+target/
+.git/
+.github/
+.reference/
+.zvec-grep/
+assets/
+docs/
+ui/node_modules/
+ui/dist/
+*.tar.gz
+*.zip
+*.sha256

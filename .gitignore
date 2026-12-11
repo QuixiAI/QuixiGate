@@ -1,6 +1,7 @@
 /target
 /.reference
 /.quixigate
+/.zvec-grep
 /ui/node_modules
 /ui/.vite
 /ui/coverage

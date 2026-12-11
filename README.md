@@ -32,8 +32,11 @@ irm https://raw.githubusercontent.com/QuixiAI/QuixiGate/main/install.ps1 | iex
 **Start & run:**
 
 ```bash
-# Start the gateway
+# Start in the foreground (or use `quixigate start` for a detached background daemon)
 quixigate serve
+
+# Or install as a native per-user OS service (launchd / systemd --user / Windows Task Scheduler)
+quixigate service install
 
 # Optional: connect OpenRouter and enable fallback
 quixigate login openrouter
@@ -137,6 +140,43 @@ Toggle the embedded Command Center live:
 curl -X POST http://127.0.0.1:4000/api/admin/ui/enable
 curl -X POST http://127.0.0.1:4000/config/ui -H "Content-Type: application/json" -d '{"enabled": false}'
 ```
+
+### 4. Running in the Background (No Docker Required)
+
+QuixiGate ships with built-in backgrounding and native OS service management—zero external dependencies:
+
+```bash
+# Quick cross-platform detached daemon (re-exec, PID tracking, rotating logs)
+quixigate start                    # Start in the background & wait for /health/liveness
+quixigate logs -f                  # Stream <data_dir>/logs/quixigate.log
+quixigate restart                  # Gracefully restart preserving flags
+quixigate stop                     # Clean SIGTERM drain & shutdown
+
+# Native per-user OS service (auto-start on login, auto-restart on crash, no sudo/UAC)
+quixigate service install          # macOS launchd LaunchAgent | Linux systemd --user | Windows Task Scheduler
+quixigate service status           # Check OS service state
+quixigate service logs -f          # Stream service logs (journalctl on Linux, log file on macOS/Windows)
+quixigate service uninstall        # Remove service (preserves data dir & vault)
+
+# Preview generated plist / systemd unit / Windows Task XML without installing
+quixigate service install --print
+# Linux/macOS server deployments can also pass `--system` with sudo
+```
+
+For server/homelab/Kubernetes deployments that already run containers, a prebuilt multi-arch (`linux/amd64` & `linux/arm64`) image is published to GHCR—no source code download required:
+
+```bash
+# Run as a background Docker daemon on any host port (e.g. 8420)
+docker run -d --name quixigate --restart unless-stopped \
+  -p 127.0.0.1:8420:4000 \
+  -v quixigate-data:/data \
+  ghcr.io/quixiai/quixigate:latest
+
+# Or with Docker Compose
+QUIXIGATE_PORT=8420 docker compose up -d
+```
+
+*(See [`Dockerfile`](Dockerfile) and [`docker-compose.yml`](docker-compose.yml) to customize bind address, `QUIXIGATE_MASTER_KEY`, or host-side local runtime URLs.)*
 
 ## How Traffic Flows
 

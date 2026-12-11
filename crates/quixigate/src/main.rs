@@ -3,9 +3,12 @@
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+mod daemon;
 #[cfg(feature = "demo")]
 mod demo_upstreams;
+mod service;
 
+use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -57,46 +60,51 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
-    /// Start the QuixiGate HTTP/SSE/WebSocket gateway and optional `/ui` dashboard.
-    Serve {
-        #[arg(long, default_value = "127.0.0.1", env = "QUIXIGATE_HOST")]
-        host: String,
-        #[arg(short, long, default_value_t = 4000, env = "QUIXIGATE_PORT")]
-        port: u16,
-        /// Enforce strict session / key authentication even on 127.0.0.1 loopback.
+    /// Start the QuixiGate HTTP/SSE/WebSocket gateway in the foreground (for direct use, systemd, launchd, or Docker).
+    Serve(daemon::ServeArgs),
+
+    /// Start QuixiGate in the background as a detached daemon (`quixigate stop` to stop, `quixigate logs -f` to tail).
+    Start {
+        #[command(flatten)]
+        serve: daemon::ServeArgs,
+        /// Seconds to wait for `/health/liveness` before returning.
+        #[arg(long, default_value_t = 10)]
+        wait_timeout: u64,
+    },
+
+    /// Gracefully stop the background QuixiGate daemon started by `quixigate start`.
+    Stop {
+        /// Force-kill immediately instead of waiting for graceful drain.
         #[arg(long)]
-        require_auth: bool,
-        /// Disable passwordless local container trust (`host.docker.internal` & local Docker/Podman/OrbStack bridges).
-        #[arg(long)]
-        no_trust_containers: bool,
-        /// Additional CIDR/IP ranges permitted without an API key when `--require-auth` is not set (e.g. `100.64.0.0/10`).
-        #[arg(
-            long = "trusted-cidr",
-            value_delimiter = ',',
-            env = "QUIXIGATE_TRUSTED_CIDRS"
-        )]
-        trusted_cidrs: Vec<String>,
-        /// Master Key for remote & admin management (falls back to `LITELLM_MASTER_KEY`; auto-generated and printed to stdout if unset).
-        #[arg(long, env = "QUIXIGATE_MASTER_KEY")]
-        master_key: Option<String>,
-        /// Explicitly enable the optional `/ui` convenience Web UI.
-        #[arg(long, conflicts_with = "no_ui")]
-        ui: bool,
-        /// Disable the `/ui` Web UI at runtime (LiteLLM parity: `--disable-admin-ui` / `DISABLE_ADMIN_UI=true`).
-        #[arg(long, visible_alias = "disable-admin-ui")]
-        no_ui: bool,
-        /// Open `/ui` (or `/docs` if UI is disabled) in the default browser after startup.
-        #[arg(long)]
-        open: bool,
-        /// Optional override URL for local Ollama discovery.
-        #[arg(long, env = "QUIXIGATE_OLLAMA_URL")]
-        ollama_url: Option<String>,
-        /// Optional override URL for local llama.cpp (`llama-server`) discovery.
-        #[arg(long, env = "QUIXIGATE_LLAMACPP_URL")]
-        llamacpp_url: Option<String>,
-        /// Optional override URL for local LM Studio discovery.
-        #[arg(long, env = "QUIXIGATE_LMSTUDIO_URL")]
-        lmstudio_url: Option<String>,
+        force: bool,
+        /// Seconds to wait for graceful shutdown before force-killing.
+        #[arg(long, default_value_t = 10)]
+        timeout: u64,
+    },
+
+    /// Restart the background QuixiGate daemon (preserves previous flags unless overridden).
+    Restart {
+        #[command(flatten)]
+        serve: daemon::ServeArgs,
+        /// Seconds to wait for `/health/liveness` before returning.
+        #[arg(long, default_value_t = 10)]
+        wait_timeout: u64,
+    },
+
+    /// View or stream logs from the background QuixiGate daemon (`<data_dir>/logs/quixigate.log`).
+    Logs {
+        /// Number of trailing log lines to display.
+        #[arg(short = 'n', long, default_value_t = 100)]
+        lines: usize,
+        /// Follow new log output continuously (like `tail -f`).
+        #[arg(short, long)]
+        follow: bool,
+    },
+
+    /// Install and manage QuixiGate as a native OS background service (macOS launchd, Linux systemd, Windows Task Scheduler).
+    Service {
+        #[command(subcommand)]
+        action: service::ServiceAction,
     },
 
     /// Authenticate a Local Runtime, OAuth Subscription seat, OpenRouter (PKCE / OIDC / Key / Env), or Cloud API key.
@@ -367,17 +375,57 @@ fn assemble_gateway_state(
         .with_quota_endpoints(quota_endpoints)
 }
 
+fn init_tracing(log_file: Option<&Path>) -> anyhow::Result<()> {
+    let filter =
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("quixigate=info"));
+    if let Some(path) = log_file {
+        let file = daemon::open_log_file_append(path)?;
+        tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_target(false)
+            .with_ansi(false)
+            .compact()
+            .with_writer(std::sync::Mutex::new(file))
+            .init();
+    } else {
+        tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_target(false)
+            .compact()
+            .init();
+    }
+    Ok(())
+}
+
+fn restart_has_explicit_serve_overrides() -> bool {
+    let mut iter = std::env::args().skip(1);
+    while let Some(arg) = iter.next() {
+        if arg == "restart" {
+            while let Some(a) = iter.next() {
+                if a == "--wait-timeout" || a == "--data-dir" {
+                    let _ = iter.next();
+                    continue;
+                }
+                if a.starts_with("--wait-timeout=") || a.starts_with("--data-dir=") {
+                    continue;
+                }
+                return true;
+            }
+            return false;
+        }
+    }
+    false
+}
+
 #[tokio::main(worker_threads = 2)]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("quixigate=info")),
-        )
-        .with_target(false)
-        .compact()
-        .init();
-
     let cli = Cli::parse();
+    let serve_log_file = match &cli.command {
+        Commands::Serve(args) => args.log_file.as_deref(),
+        _ => None,
+    };
+    init_tracing(serve_log_file)?;
+
     let data_dir = resolve_data_dir(cli.data_dir);
 
     match cli.command {
@@ -389,36 +437,33 @@ async fn main() -> anyhow::Result<()> {
         } => {
             demo_upstreams::run_demo_servers(port, otlp_port, seed_data_dir.as_deref()).await?;
         }
-        Commands::Serve {
-            host,
-            port,
-            require_auth,
-            no_trust_containers,
-            trusted_cidrs,
-            master_key,
-            ui,
-            no_ui,
-            open,
-            ollama_url,
-            llamacpp_url,
-            lmstudio_url,
+        Commands::Serve(args) => {
+            cmd_serve(&data_dir, &args).await?;
+        }
+        Commands::Start {
+            serve,
+            wait_timeout,
         } => {
-            cmd_serve(
-                &data_dir,
-                &host,
-                port,
-                require_auth,
-                no_trust_containers,
-                &trusted_cidrs,
-                master_key.as_deref(),
-                ui,
-                no_ui,
-                open,
-                ollama_url.as_deref(),
-                llamacpp_url.as_deref(),
-                lmstudio_url.as_deref(),
-            )
-            .await?;
+            daemon::cmd_start(&data_dir, &serve, wait_timeout).await?;
+        }
+        Commands::Stop { force, timeout } => {
+            daemon::cmd_stop(&data_dir, force, timeout).await?;
+        }
+        Commands::Restart {
+            serve,
+            wait_timeout,
+        } => {
+            let has_overrides = restart_has_explicit_serve_overrides();
+            daemon::cmd_restart(&data_dir, &serve, has_overrides, wait_timeout).await?;
+        }
+        Commands::Logs { lines, follow } => {
+            let log_path = daemon::load_daemon_state(&data_dir)
+                .map(|s| s.log_file)
+                .unwrap_or_else(|| daemon::default_log_file(&data_dir));
+            daemon::cmd_logs(&log_path, lines, follow).await?;
+        }
+        Commands::Service { action } => {
+            service::cmd_service(&data_dir, action).await?;
         }
         Commands::Login {
             provider,
@@ -513,14 +558,21 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn resolve_ui_override(cli_ui: bool, cli_no_ui: bool) -> Option<bool> {
+fn resolve_ui_override(
+    cli_ui: bool,
+    cli_no_ui: bool,
+    file_env: &BTreeMap<String, String>,
+) -> Option<bool> {
     if cli_no_ui {
         return Some(false);
     }
     if cli_ui {
         return Some(true);
     }
-    if let Ok(disable_raw) = std::env::var("DISABLE_ADMIN_UI") {
+    if let Some(disable_raw) = std::env::var("DISABLE_ADMIN_UI")
+        .ok()
+        .or_else(|| file_env.get("DISABLE_ADMIN_UI").cloned())
+    {
         let v = disable_raw.trim().to_ascii_lowercase();
         if matches!(v.as_str(), "1" | "true" | "yes") {
             return Some(false);
@@ -529,7 +581,10 @@ fn resolve_ui_override(cli_ui: bool, cli_no_ui: bool) -> Option<bool> {
             return Some(true);
         }
     }
-    if let Ok(enabled_raw) = std::env::var("QUIXIGATE_UI_ENABLED") {
+    if let Some(enabled_raw) = std::env::var("QUIXIGATE_UI_ENABLED")
+        .ok()
+        .or_else(|| file_env.get("QUIXIGATE_UI_ENABLED").cloned())
+    {
         let v = enabled_raw.trim().to_ascii_lowercase();
         if matches!(v.as_str(), "1" | "true" | "yes") {
             return Some(true);
@@ -541,7 +596,10 @@ fn resolve_ui_override(cli_ui: bool, cli_no_ui: bool) -> Option<bool> {
     None
 }
 
-fn resolve_master_key(cli_or_quixigate_env: Option<&str>) -> (String, bool) {
+fn resolve_master_key(
+    cli_or_quixigate_env: Option<&str>,
+    file_env: &BTreeMap<String, String>,
+) -> (String, bool) {
     if let Some(k) = cli_or_quixigate_env
         .map(str::trim)
         .filter(|k| !k.is_empty())
@@ -554,25 +612,49 @@ fn resolve_master_key(cli_or_quixigate_env: Option<&str>) -> (String, bool) {
             return (trimmed.to_owned(), false);
         }
     }
+    for key_name in ["QUIXIGATE_MASTER_KEY", "LITELLM_MASTER_KEY"] {
+        if let Some(val) = file_env
+            .get(key_name)
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        {
+            return (val.to_owned(), false);
+        }
+    }
     (quixigate_proxy::state::generate_master_key(), true)
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn cmd_serve(
-    data_dir: &Path,
-    host: &str,
-    port: u16,
-    require_auth: bool,
-    no_trust_containers: bool,
-    trusted_cidrs: &[String],
-    master_key_arg: Option<&str>,
-    cli_ui: bool,
-    cli_no_ui: bool,
-    open_browser: bool,
-    ollama_url: Option<&str>,
-    llamacpp_url: Option<&str>,
-    lmstudio_url: Option<&str>,
-) -> anyhow::Result<()> {
+async fn cmd_serve(data_dir: &Path, args: &daemon::ServeArgs) -> anyhow::Result<()> {
+    let file_env = match &args.env_file {
+        Some(path) if path.exists() => daemon::load_env_file(path)?,
+        Some(path) => {
+            tracing::warn!(path = %path.display(), "configured --env-file not found; continuing without it");
+            BTreeMap::new()
+        }
+        None => BTreeMap::new(),
+    };
+    let host = args.host.as_str();
+    let port = args.port;
+    let require_auth = args.require_auth;
+    let no_trust_containers = args.no_trust_containers;
+    let trusted_cidrs = &args.trusted_cidrs;
+    let master_key_arg = args.master_key.as_deref();
+    let cli_ui = args.ui;
+    let cli_no_ui = args.no_ui;
+    let open_browser = args.open;
+    let ollama_url = args
+        .ollama_url
+        .as_deref()
+        .or_else(|| file_env.get("QUIXIGATE_OLLAMA_URL").map(String::as_str));
+    let llamacpp_url = args
+        .llamacpp_url
+        .as_deref()
+        .or_else(|| file_env.get("QUIXIGATE_LLAMACPP_URL").map(String::as_str));
+    let lmstudio_url = args
+        .lmstudio_url
+        .as_deref()
+        .or_else(|| file_env.get("QUIXIGATE_LMSTUDIO_URL").map(String::as_str));
+
     let (vault, db) = open_db(data_dir)?;
     if require_auth || no_trust_containers || !trusted_cidrs.is_empty() {
         let mut settings = db.get_settings()?;
@@ -609,8 +691,8 @@ async fn cmd_serve(
     };
     let local_addr: SocketAddr = listener.local_addr()?;
     let bound_loopback = local_addr.ip().is_loopback();
-    let (master_key, master_key_generated) = resolve_master_key(master_key_arg);
-    let ui_override = resolve_ui_override(cli_ui, cli_no_ui);
+    let (master_key, master_key_generated) = resolve_master_key(master_key_arg, &file_env);
+    let ui_override = resolve_ui_override(cli_ui, cli_no_ui, &file_env);
 
     let state = assemble_gateway_state(
         db.clone(),
@@ -711,27 +793,58 @@ async fn cmd_serve(
 
     let base_url = format!("http://{local_addr}");
     let ui_enabled = state.is_ui_enabled();
-    println!("╭──────────────────────────────────────────────────────────────╮");
-    println!(
+    let cur_settings = db.get_settings()?;
+    let mut banner = String::new();
+    use std::fmt::Write as _;
+    let _ = writeln!(
+        banner,
+        "╭──────────────────────────────────────────────────────────────╮"
+    );
+    let _ = writeln!(
+        banner,
         "│  QuixiGate v{} — Pure-Rust Polyglot AI Gateway            │",
         env!("CARGO_PKG_VERSION")
     );
-    println!("╰──────────────────────────────────────────────────────────────╯");
-    println!("  API & OpenAPI    : {base_url}  ({base_url}/openapi.json)");
+    let _ = writeln!(
+        banner,
+        "╰──────────────────────────────────────────────────────────────╯"
+    );
+    let _ = writeln!(
+        banner,
+        "  API & OpenAPI    : {base_url}  ({base_url}/openapi.json)"
+    );
     if ui_enabled {
-        println!("  Admin Web UI     : {base_url}/ui  (optional convenience UI)");
+        let _ = writeln!(
+            banner,
+            "  Admin Web UI     : {base_url}/ui  (optional convenience UI)"
+        );
     } else {
-        println!("  Admin Web UI     : disabled (headless Management API mode)");
+        let _ = writeln!(
+            banner,
+            "  Admin Web UI     : disabled (headless Management API mode)"
+        );
     }
-    println!("  OpenAI Chat/Resp : {base_url}/v1/chat/completions | /v1/responses");
-    println!("  Anthropic / Gem  : {base_url}/v1/messages | /v1beta/models/*");
+    let _ = writeln!(
+        banner,
+        "  OpenAI Chat/Resp : {base_url}/v1/chat/completions | /v1/responses"
+    );
+    let _ = writeln!(
+        banner,
+        "  Anthropic / Gem  : {base_url}/v1/messages | /v1beta/models/*"
+    );
     if master_key_generated {
-        println!("  Master Key       : {master_key}  (generated; set QUIXIGATE_MASTER_KEY to pin)");
+        let _ = writeln!(
+            banner,
+            "  Master Key       : {master_key}  (generated; set QUIXIGATE_MASTER_KEY to pin)"
+        );
     } else {
-        println!("  Master Key       : configured via QUIXIGATE_MASTER_KEY / LITELLM_MASTER_KEY");
+        let _ = writeln!(
+            banner,
+            "  Master Key       : configured via QUIXIGATE_MASTER_KEY / LITELLM_MASTER_KEY"
+        );
     }
-    let cur_settings = db.get_settings()?;
-    println!(
+    let _ = writeln!(
+        banner,
         "  Auth Policy      : {}",
         if cur_settings.require_auth {
             "Strict (--require-auth: key or session required on all connections)"
@@ -741,16 +854,26 @@ async fn cmd_serve(
             "Loopback passwordless (127.0.0.1/::1) · Remote & container IPs require key"
         }
     );
-    println!(
+    let _ = writeln!(
+        banner,
         "  Data Directory   : {} (vault: {})",
         data_dir.display(),
         vault.source().as_str()
     );
-    println!("  Configured Seats : {seats}");
+    let _ = writeln!(banner, "  Configured Seats : {seats}");
     if !healthy_locals.is_empty() {
-        println!("  Local Runtimes   : {}", healthy_locals.join(", "));
+        let _ = writeln!(banner, "  Local Runtimes   : {}", healthy_locals.join(", "));
     }
-    let _ = io::stdout().flush();
+
+    if let Some(log_path) = &args.log_file {
+        if let Ok(mut f) = daemon::open_log_file_append(log_path) {
+            let _ = f.write_all(banner.as_bytes());
+            let _ = f.flush();
+        }
+    } else {
+        print!("{banner}");
+        let _ = io::stdout().flush();
+    }
 
     if open_browser && std::env::var("QUIXIGATE_NO_BROWSER").is_err() {
         let target = if ui_enabled {
@@ -761,11 +884,23 @@ async fn cmd_serve(
         let _ = open::that(&target);
     }
 
-    quixigate_proxy::serve_sharded_per_core(listener, state, None, async {
-        let _ = tokio::signal::ctrl_c().await;
-        println!("\nShutting down QuixiGate cleanly…");
+    let is_daemon = std::env::var("QUIXIGATE_DAEMON").is_ok();
+    let log_file_on_exit = args.log_file.clone();
+    quixigate_proxy::serve_sharded_per_core(listener, state, None, async move {
+        daemon::shutdown_signal(is_daemon).await;
+        if let Some(log_path) = &log_file_on_exit {
+            if let Ok(mut f) = daemon::open_log_file_append(log_path) {
+                let _ = writeln!(f, "Shutting down QuixiGate cleanly…");
+            }
+        } else {
+            println!("\nShutting down QuixiGate cleanly…");
+        }
     })
     .await?;
+
+    if is_daemon {
+        daemon::cleanup_own_daemon_state(data_dir);
+    }
 
     Ok(())
 }
@@ -1366,6 +1501,42 @@ async fn cmd_status(data_dir: &Path, vault: &Vault, db: &Database) -> anyhow::Re
     let locals = scanner.list_statuses();
 
     println!("QuixiGate Status ({})", data_dir.display());
+    match daemon::inspect_daemon(data_dir).await {
+        daemon::DaemonInspection::Running { state, healthy } => {
+            println!(
+                "  Background Daemon  : RUNNING (PID {}, http://{}:{}, {})",
+                state.pid,
+                daemon::probe_host_for_bind(&state.host),
+                state.port,
+                if healthy { "healthy" } else { "unresponsive" }
+            );
+        }
+        daemon::DaemonInspection::Stale { state } => {
+            println!(
+                "  Background Daemon  : stopped (stale PID {} — run `quixigate start`)",
+                state.pid
+            );
+        }
+        daemon::DaemonInspection::Stopped => {
+            if let Some(svc) = service::detect_installed_service(data_dir) {
+                println!(
+                    "  OS Service         : {} ({} {}, {})",
+                    if svc.active {
+                        "RUNNING"
+                    } else {
+                        "installed/stopped"
+                    },
+                    svc.manager,
+                    svc.scope,
+                    svc.definition_path.display()
+                );
+            } else {
+                println!(
+                    "  Background Daemon  : stopped (run `quixigate start` or `quixigate service install`)"
+                );
+            }
+        }
+    }
     println!("  Vault Source       : {}", vault.source().as_str());
     println!(
         "  24h Requests       : {} ({} cache hits, {:.1} tok/s)",
@@ -1964,6 +2135,35 @@ async fn cmd_doctor(data_dir: &Path, port: u16) -> anyhow::Result<()> {
         Err(_) => {
             println!("  [INFO] Port 127.0.0.1:{port} is already bound (gateway may be running)");
         }
+    }
+
+    match daemon::inspect_daemon(data_dir).await {
+        daemon::DaemonInspection::Running { state, healthy } => {
+            println!(
+                "  [OK] Background daemon running (PID {}, http://{}:{}, healthy={healthy})",
+                state.pid,
+                daemon::probe_host_for_bind(&state.host),
+                state.port
+            );
+        }
+        daemon::DaemonInspection::Stale { state } => {
+            println!(
+                "  [WARN] Stale daemon.json found for exited PID {} (will auto-clean on next `start` or `stop`)",
+                state.pid
+            );
+        }
+        daemon::DaemonInspection::Stopped => {
+            println!("  [INFO] No detached background daemon active");
+        }
+    }
+    if let Some(svc) = service::detect_installed_service(data_dir) {
+        println!(
+            "  [OK] OS service installed ({} {}, active={}, {})",
+            svc.manager,
+            svc.scope,
+            svc.active,
+            svc.definition_path.display()
+        );
     }
 
     Ok(())
