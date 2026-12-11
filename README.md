@@ -6,6 +6,7 @@ One Rust binary. No PostgreSQL or Redis. No enterprise license gates on built-in
 Serve OpenAI, Anthropic, Gemini, OpenRouter, Vercel AI SDK, and MCP clients through a single endpoint while routing across local GPUs, OAuth subscription seats, and cloud APIs.
 
 [![CI](https://github.com/QuixiAI/QuixiGate/actions/workflows/ci.yml/badge.svg)](https://github.com/QuixiAI/QuixiGate/actions/workflows/ci.yml)
+[![Docker](https://github.com/QuixiAI/QuixiGate/actions/workflows/docker.yml/badge.svg)](https://github.com/QuixiAI/QuixiGate/pkgs/container/quixigate)
 [![Release](https://img.shields.io/github/v/release/QuixiAI/QuixiGate)](https://github.com/QuixiAI/QuixiGate/releases/latest)
 [![MIT License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
@@ -27,6 +28,12 @@ curl -fsSL https://raw.githubusercontent.com/QuixiAI/QuixiGate/main/install.sh |
 
 ```powershell
 irm https://raw.githubusercontent.com/QuixiAI/QuixiGate/main/install.ps1 | iex
+```
+
+**Docker (background daemon, no source code required — change `4000` to any host port):**
+
+```bash
+docker run -d --name quixigate --restart unless-stopped -p 127.0.0.1:4000:4000 -v quixigate-data:/data ghcr.io/quixiai/quixigate:latest
 ```
 
 **Start & run:**
