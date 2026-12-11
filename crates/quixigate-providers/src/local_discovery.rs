@@ -399,6 +399,22 @@ impl LocalRuntimeScanner {
     }
 
     async fn probe_one(&self, ep: &LocalEndpointSpec) -> LocalRuntimeStatus {
+        let primary = self.probe_one_direct(ep).await;
+        if primary.healthy {
+            return primary;
+        }
+        if let Some(fallback_url) = quixigate_core::docker_host_fallback_url(&ep.base_url) {
+            let mut fallback_ep = ep.clone();
+            fallback_ep.base_url = fallback_url;
+            let fallback = self.probe_one_direct(&fallback_ep).await;
+            if fallback.healthy {
+                return fallback;
+            }
+        }
+        primary
+    }
+
+    async fn probe_one_direct(&self, ep: &LocalEndpointSpec) -> LocalRuntimeStatus {
         let now_ms = Utc::now().timestamp_millis();
         let perf = self.perf.get(&ep.runtime_id).map(|p| p.clone());
         let avg_ttft_ms = perf

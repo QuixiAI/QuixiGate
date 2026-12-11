@@ -815,31 +815,53 @@ async fn send_otlp_request(
     } else {
         http
     };
-    let mut req = active_client
-        .post(&url)
-        .header("Content-Type", content_type);
-    if is_grpc {
-        req = req.header("te", "trailers");
-    }
-    if let Some(api_key) = settings
-        .otlp_api_key
-        .as_deref()
-        .filter(|k| !k.trim().is_empty())
-    {
-        req = req
-            .bearer_auth(api_key.trim())
-            .header("api_key", api_key.trim());
-    }
+    let build_req = |target_url: &str, body: Vec<u8>| {
+        let mut req = active_client
+            .post(target_url)
+            .header("Content-Type", content_type);
+        if is_grpc {
+            req = req.header("te", "trailers");
+        }
+        if let Some(api_key) = settings
+            .otlp_api_key
+            .as_deref()
+            .filter(|k| !k.trim().is_empty())
+        {
+            req = req
+                .bearer_auth(api_key.trim())
+                .header("api_key", api_key.trim());
+        }
+        req.body(body)
+    };
 
-    let resp = req
-        .body(payload)
-        .send()
-        .await
-        .map_err(|e| QuixigateError::Upstream {
-            status: 502,
-            provider: "arize-phoenix-otlp".to_owned(),
-            message: format!("could not reach OTLP collector at {url}: {e}"),
-        })?;
+    let fallback_url = quixigate_core::docker_host_fallback_url(&url);
+    let fallback_payload = fallback_url.as_ref().map(|_| payload.clone());
+
+    let resp = match build_req(&url, payload).send().await {
+        Ok(resp) => resp,
+        Err(first_err) => {
+            if let (Some(fb_url), Some(fb_payload)) = (fallback_url, fallback_payload) {
+                match build_req(&fb_url, fb_payload).send().await {
+                    Ok(resp) => resp,
+                    Err(_) => {
+                        return Err(QuixigateError::Upstream {
+                            status: 502,
+                            provider: "arize-phoenix-otlp".to_owned(),
+                            message: format!(
+                                "could not reach OTLP collector at {url} (also tried {fb_url}): {first_err}"
+                            ),
+                        });
+                    }
+                }
+            } else {
+                return Err(QuixigateError::Upstream {
+                    status: 502,
+                    provider: "arize-phoenix-otlp".to_owned(),
+                    message: format!("could not reach OTLP collector at {url}: {first_err}"),
+                });
+            }
+        }
+    };
     let status = resp.status().as_u16();
     if !(200..300).contains(&status) {
         let body = resp.text().await.unwrap_or_default();
