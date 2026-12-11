@@ -45,7 +45,7 @@ use tracing_subscriber::EnvFilter;
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "quixigate",
+    name = "qg",
     version,
     about = "QuixiGate — Pure-Rust Polyglot AI Gateway, Multi-Seat OAuth Pool & OpenInference Proxy"
 )]

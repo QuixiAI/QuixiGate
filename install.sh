@@ -123,14 +123,14 @@ install_binary() {
   src="$1"
   chmod 0755 "$src"
   if [ "$USE_SUDO" -eq 1 ]; then
-    log "Installing quixigate to ${INSTALL_DIR}/quixigate (sudo required)..."
+    log "Installing qg to ${INSTALL_DIR}/qg (sudo required)..."
     sudo mkdir -p "$INSTALL_DIR"
-    sudo install -m 0755 "$src" "${INSTALL_DIR}/quixigate"
+    sudo install -m 0755 "$src" "${INSTALL_DIR}/qg"
   else
     mkdir -p "$INSTALL_DIR"
-    cp "$src" "${INSTALL_DIR}/quixigate.tmp.$$"
-    chmod 0755 "${INSTALL_DIR}/quixigate.tmp.$$"
-    mv "${INSTALL_DIR}/quixigate.tmp.$$" "${INSTALL_DIR}/quixigate"
+    cp "$src" "${INSTALL_DIR}/qg.tmp.$$"
+    chmod 0755 "${INSTALL_DIR}/qg.tmp.$$"
+    mv "${INSTALL_DIR}/qg.tmp.$$" "${INSTALL_DIR}/qg"
   fi
 }
 
@@ -161,10 +161,10 @@ if [ -n "$OS_TRIPLE" ] && [ -n "$ARCH_TRIPLE" ] && command -v curl >/dev/null 2>
     fi
 
     tar -xzf "${TMP_DIR}/${ARCHIVE}" -C "$TMP_DIR"
-    [ -f "${TMP_DIR}/quixigate" ] || err "Archive ${ARCHIVE} did not contain quixigate binary"
-    install_binary "${TMP_DIR}/quixigate"
+    [ -f "${TMP_DIR}/qg" ] || err "Archive ${ARCHIVE} did not contain qg binary"
+    install_binary "${TMP_DIR}/qg"
     installed_prebuilt=1
-    log "Installed prebuilt quixigate (${TARGET}) to ${INSTALL_DIR}/quixigate"
+    log "Installed prebuilt qg (${TARGET}) to ${INSTALL_DIR}/qg"
   fi
 fi
 
@@ -175,9 +175,9 @@ if [ "$installed_prebuilt" -eq 0 ]; then
   log "Building quixigate from source via cargo (https://github.com/${REPO})..."
   CARGO_STAGE="${TMP_CARGO_ROOT:-$TMP_DIR/cargo-root}"
   cargo install --git "https://github.com/${REPO}.git" --locked --root "$CARGO_STAGE" quixigate
-  [ -f "${CARGO_STAGE}/bin/quixigate" ] || err "cargo install did not produce quixigate binary"
-  install_binary "${CARGO_STAGE}/bin/quixigate"
-  log "Installed quixigate to ${INSTALL_DIR}/quixigate"
+  [ -f "${CARGO_STAGE}/bin/qg" ] || err "cargo install did not produce qg binary"
+  install_binary "${CARGO_STAGE}/bin/qg"
+  log "Installed qg to ${INSTALL_DIR}/qg"
 fi
 
 case ":${PATH}:" in
@@ -221,14 +221,14 @@ if [ "$DOCKER_MODE" = "1" ] || [ "$DOCKER_MODE" = "true" ]; then
   mkdir -p "$DATA_DIR"
   printf '%s\n' "$GW_URL" > "${DATA_DIR}/gateway.url"
 
-  printf '\nQuixiGate CLI installed and Docker daemon running at %s\n' "$GW_URL"
+  printf '\nQuixiGate CLI (qg) installed and Docker daemon running at %s\n' "$GW_URL"
   if [ "$DOCKER_UI" = "1" ] || [ "$DOCKER_UI" = "true" ]; then
     printf '  Web UI  : %s/ui\n' "$GW_URL"
   else
-    printf '  Web UI  : quixigate ui\n'
+    printf '  Web UI  : qg ui\n'
   fi
   printf '  Logs    : docker logs -f %s\n' "$DOCKER_NAME"
-  printf '  Status  : docker exec -it %s quixigate status\n' "$DOCKER_NAME"
+  printf '  Status  : docker exec -it %s qg status\n' "$DOCKER_NAME"
 else
-  printf '\nQuickstart:\n  quixigate serve\n  quixigate ui\n  quixigate login openrouter\n'
+  printf '\nQuickstart:\n  qg serve\n  qg ui\n  qg login openrouter\n'
 fi

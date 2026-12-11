@@ -47,9 +47,9 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist
-          cp "target/${{ matrix.target }}/release/quixigate" dist/quixigate
+          cp "target/${{ matrix.target }}/release/qg" dist/qg
           cp LICENSE README.md dist/
-          tar -C dist -czf "quixigate-${{ matrix.target }}.tar.gz" quixigate LICENSE README.md
+          tar -C dist -czf "quixigate-${{ matrix.target }}.tar.gz" qg LICENSE README.md
           if command -v sha256sum >/dev/null 2>&1; then
             sha256sum "quixigate-${{ matrix.target }}.tar.gz" > "quixigate-${{ matrix.target }}.tar.gz.sha256"
           else
@@ -60,9 +60,9 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/quixigate.exe" dist/quixigate.exe
+          Copy-Item "target/${{ matrix.target }}/release/qg.exe" dist/qg.exe
           Copy-Item LICENSE, README.md dist/
-          Compress-Archive -Path dist/quixigate.exe, dist/LICENSE, dist/README.md -DestinationPath "quixigate-${{ matrix.target }}.zip" -Force
+          Compress-Archive -Path dist/qg.exe, dist/LICENSE, dist/README.md -DestinationPath "quixigate-${{ matrix.target }}.zip" -Force
           $hash = (Get-FileHash "quixigate-${{ matrix.target }}.zip" -Algorithm SHA256).Hash.ToLower()
           "$hash  quixigate-${{ matrix.target }}.zip" | Out-File -Encoding ascii "quixigate-${{ matrix.target }}.zip.sha256"
       - uses: actions/upload-artifact@v4

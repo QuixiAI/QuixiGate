@@ -1153,11 +1153,7 @@ fn find_default_quixigate_bin() -> PathBuf {
         .parent()
         .and_then(Path::parent)
         .unwrap_or_else(|| Path::new("."));
-    let exe_name = if cfg!(windows) {
-        "quixigate.exe"
-    } else {
-        "quixigate"
-    };
+    let exe_name = if cfg!(windows) { "qg.exe" } else { "qg" };
     let candidates = [
         workspace_root.join("target").join("release").join(exe_name),
         workspace_root

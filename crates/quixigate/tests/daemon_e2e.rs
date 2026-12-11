@@ -7,7 +7,7 @@ fn free_port() -> u16 {
 }
 
 fn quixigate_bin() -> &'static str {
-    env!("CARGO_BIN_EXE_quixigate")
+    env!("CARGO_BIN_EXE_qg")
 }
 
 #[test]

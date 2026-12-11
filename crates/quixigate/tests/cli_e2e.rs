@@ -10,7 +10,7 @@ use std::process::Command;
 use tempfile::TempDir;
 
 fn quixigate_bin() -> &'static str {
-    env!("CARGO_BIN_EXE_quixigate")
+    env!("CARGO_BIN_EXE_qg")
 }
 
 #[test]

@@ -2,7 +2,7 @@
 
 pub const BRAND_NAME: &str = "QuixiGate";
 pub const BRAND_SLUG: &str = "quixigate";
-pub const BIN_NAME: &str = "quixigate";
+pub const BIN_NAME: &str = "qg";
 pub const DATA_DIR_NAME: &str = ".quixigate";
 pub const DB_FILE_NAME: &str = "quixigate.db";
 

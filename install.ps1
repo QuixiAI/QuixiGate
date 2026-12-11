@@ -83,15 +83,15 @@ try {
         if (Test-Path $ExtractDir) { Remove-Item -Recurse -Force $ExtractDir }
         Expand-Archive -Path $ArchivePath -DestinationPath $ExtractDir -Force
 
-        $ExePath = Join-Path $ExtractDir "quixigate.exe"
+        $ExePath = Join-Path $ExtractDir "qg.exe"
         if (-not (Test-Path $ExePath)) {
-            throw "Archive $Archive did not contain quixigate.exe"
+            throw "Archive $Archive did not contain qg.exe"
         }
 
-        $DestExe = Join-Path $InstallDir "quixigate.exe"
+        $DestExe = Join-Path $InstallDir "qg.exe"
         Copy-Item -Path $ExePath -Destination $DestExe -Force
         $InstalledPrebuilt = $true
-        Write-Step "Installed prebuilt quixigate ($Target) to $DestExe"
+        Write-Step "Installed prebuilt qg ($Target) to $DestExe"
         break
     }
 
@@ -104,13 +104,13 @@ try {
         & cargo install --git "https://github.com/$Repo.git" --locked --root $CargoStage quixigate
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-        $BuiltExe = Join-Path $CargoStage "bin\quixigate.exe"
+        $BuiltExe = Join-Path $CargoStage "bin\qg.exe"
         if (-not (Test-Path $BuiltExe)) {
-            throw "cargo install did not produce quixigate.exe"
+            throw "cargo install did not produce qg.exe"
         }
-        $DestExe = Join-Path $InstallDir "quixigate.exe"
+        $DestExe = Join-Path $InstallDir "qg.exe"
         Copy-Item -Path $BuiltExe -Destination $DestExe -Force
-        Write-Step "Installed quixigate to $DestExe"
+        Write-Step "Installed qg to $DestExe"
     }
 } finally {
     if (Test-Path $TmpDir) {
@@ -177,13 +177,13 @@ if ($env:QUIXIGATE_DOCKER -eq "1" -or $env:QUIXIGATE_DOCKER -eq "true") {
     New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
     Set-Content -Path (Join-Path $DataDir "gateway.url") -Value $GwUrl -Encoding UTF8
 
-    Write-Host "`nQuixiGate CLI installed and Docker daemon running at $GwUrl"
+    Write-Host "`nQuixiGate CLI (qg) installed and Docker daemon running at $GwUrl"
     if ($DockerUi) {
         Write-Host "  Web UI  : $GwUrl/ui"
     } else {
-        Write-Host "  Web UI  : quixigate ui"
+        Write-Host "  Web UI  : qg ui"
     }
     Write-Host "  Logs    : docker logs -f $DockerName"
 } else {
-    Write-Host "`nQuickstart:`n  quixigate serve`n  quixigate ui`n  quixigate login openrouter"
+    Write-Host "`nQuickstart:`n  qg serve`n  qg ui`n  qg login openrouter"
 }

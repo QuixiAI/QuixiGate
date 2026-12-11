@@ -22,7 +22,7 @@ LABEL org.opencontainers.image.source="https://github.com/QuixiAI/QuixiGate" \
       org.opencontainers.image.description="Zero-allocation Rust AI gateway (OpenAI, Anthropic, Gemini, Codex, Ollama, OpenRouter)" \
       org.opencontainers.image.licenses="MIT"
 
-COPY --from=rust-builder /src/target/release/quixigate /usr/local/bin/quixigate
+COPY --from=rust-builder /src/target/release/qg /usr/local/bin/qg
 COPY --from=rust-builder --chown=65532:65532 /data /data
 
 ENV QUIXIGATE_DATA_DIR=/data \
@@ -33,5 +33,5 @@ ENV QUIXIGATE_DATA_DIR=/data \
 VOLUME ["/data"]
 EXPOSE 4000
 
-ENTRYPOINT ["/usr/local/bin/quixigate"]
+ENTRYPOINT ["/usr/local/bin/qg"]
 CMD ["serve"]

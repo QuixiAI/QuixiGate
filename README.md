@@ -34,27 +34,27 @@ irm https://raw.githubusercontent.com/QuixiAI/QuixiGate/main/install.ps1 | iex
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/QuixiAI/QuixiGate/main/install.sh | sh -s -- --docker --port 8420
-quixigate ui
+qg ui
 ```
 
 **Start & run:**
 
 ```bash
-# Start in the foreground (or use `quixigate start` for a detached background daemon)
-quixigate serve
+# Start in the foreground (or use `qg start` for a detached background daemon)
+qg serve
 
 # Or install as a native per-user OS service (launchd / systemd --user / Windows Task Scheduler)
-quixigate service install
+qg service install
 
 # Optional: connect OpenRouter and enable fallback
-quixigate login openrouter
-quixigate burst enable
+qg login openrouter
+qg burst enable
 
 # Launch a coding CLI without touching its dotfiles
-quixigate run claude
+qg run claude
 ```
 
-> Both installers verify SHA-256 checksums, install per-user without root to `~/.local/bin/quixigate` on macOS & Linux (`--system` for `/usr/local/bin/quixigate`) and `%LOCALAPPDATA%\Programs\QuixiGate\bin\quixigate.exe` on Windows, and fall back to `cargo install` if needed. Inspect [`install.sh`](install.sh), [`install.ps1`](install.ps1), or download macOS, Linux, and Windows archives directly from [Releases](https://github.com/QuixiAI/QuixiGate/releases/latest). Local inference requires a running model server (or a configured upstream).
+> Both installers verify SHA-256 checksums, install the `qg` CLI per-user without root to `~/.local/bin/qg` on macOS & Linux (`--system` for `/usr/local/bin/qg`) and `%LOCALAPPDATA%\Programs\QuixiGate\bin\qg.exe` on Windows, and fall back to `cargo install` if needed. Inspect [`install.sh`](install.sh), [`install.ps1`](install.ps1), or download macOS, Linux, and Windows archives directly from [Releases](https://github.com/QuixiAI/QuixiGate/releases/latest). Local inference requires a running model server (or a configured upstream).
 
 ## QuixiGate vs. LiteLLM Proxy
 
@@ -67,7 +67,7 @@ quixigate run claude
 | **Budget Accounting** | Exact **`NanoUsd`** (`i64`, `10⁻⁹` USD) ledger with lock-free **`AtomicI64`** reservations + batched SQLite WAL write-behind | Floating-point spend calculations + external Postgres/Prisma & Redis round-trips |
 | **Local Models** | Zero-config auto-discovery of `llama-server`, Ollama, LM Studio, MLX, and vLLM with live VRAM/slot awareness | Local providers configured via YAML or API |
 | **Subscription + Cloud Routing** | Multi-seat OAuth pooling with sticky `fill_first` cache affinity + optional 1-click OpenRouter PKCE burst | Provider/model routing and fallbacks; behavior depends on configuration and license |
-| **Coding-CLI Launching** | `quixigate run` injects environment in-memory for `claude`, `codex`, `gemini`, `opencode`, and `ori` (zero dotfile mutation) | Clients pointed at the proxy via environment or config |
+| **Coding-CLI Launching** | `qg run` injects environment in-memory for `claude`, `codex`, `gemini`, `opencode`, and `ori` (zero dotfile mutation) | Clients pointed at the proxy via environment or config |
 | **Observability / MCP** | Built-in OpenInference OTLP (http/protobuf & gRPC) + free Streamable-HTTP `/mcp` | Callbacks and integrations; some admin/MCP features paywalled |
 | **LiteLLM API Compatibility** | **997 / 997** LiteLLM routes accounted for: live data/control-plane parity + actionable `400` DIY migration guidance on excluded SaaS/RAG routes | Reference surface |
 | **Source Scope** | **`~50K`** production Rust SLOC (+ optional UI) across 9 crates | `~1.2M` Python + TypeScript LOC with broader SaaS/vendor integration surface |
@@ -121,7 +121,7 @@ cargo run --release -p quixigate-proxy --example router_bench
 If Ollama or `llama-server` is already running, QuixiGate discovers it automatically:
 
 ```bash
-quixigate serve
+qg serve
 
 curl http://127.0.0.1:4000/v1/chat/completions \
   -H "Content-Type: application/json" \
@@ -131,11 +131,11 @@ curl http://127.0.0.1:4000/v1/chat/completions \
 ### 2. Add OpenRouter overflow or frontier models
 
 ```bash
-quixigate login openrouter
-quixigate burst enable --model ~anthropic/claude-sonnet-latest:nitro
+qg login openrouter
+qg burst enable --model ~anthropic/claude-sonnet-latest:nitro
 
-quixigate run claude --model ~anthropic/claude-opus-latest:nitro
-quixigate run ori --model @preset/code-reviewer
+qg run claude --model ~anthropic/claude-opus-latest:nitro
+qg run ori --model @preset/code-reviewer
 ```
 
 ### 3. Management API and optional UI
@@ -145,8 +145,8 @@ All operations are API-driven, including full LiteLLM-compatible control-plane p
 Toggle or open the embedded Command Center live from the CLI:
 
 ```bash
-quixigate ui                       # Enable the Web UI and open it in your browser
-quixigate ui disable               # Switch back to headless Management API mode
+qg ui                       # Enable the Web UI and open it in your browser
+qg ui disable               # Switch back to headless Management API mode
 ```
 
 ### 4. Running in the Background (No Docker Required)
@@ -155,19 +155,19 @@ QuixiGate ships with built-in backgrounding and native OS service management—z
 
 ```bash
 # Quick cross-platform detached daemon (re-exec, PID tracking, rotating logs)
-quixigate start                    # Start in the background & wait for /health/liveness
-quixigate logs -f                  # Stream <data_dir>/logs/quixigate.log
-quixigate restart                  # Gracefully restart preserving flags
-quixigate stop                     # Clean SIGTERM drain & shutdown
+qg start                    # Start in the background & wait for /health/liveness
+qg logs -f                  # Stream <data_dir>/logs/quixigate.log
+qg restart                  # Gracefully restart preserving flags
+qg stop                     # Clean SIGTERM drain & shutdown
 
 # Native per-user OS service (auto-start on login, auto-restart on crash, no sudo/UAC)
-quixigate service install          # macOS launchd LaunchAgent | Linux systemd --user | Windows Task Scheduler
-quixigate service status           # Check OS service state
-quixigate service logs -f          # Stream service logs (journalctl on Linux, log file on macOS/Windows)
-quixigate service uninstall        # Remove service (preserves data dir & vault)
+qg service install          # macOS launchd LaunchAgent | Linux systemd --user | Windows Task Scheduler
+qg service status           # Check OS service state
+qg service logs -f          # Stream service logs (journalctl on Linux, log file on macOS/Windows)
+qg service uninstall        # Remove service (preserves data dir & vault)
 
 # Preview generated plist / systemd unit / Windows Task XML without installing
-quixigate service install --print
+qg service install --print
 # Linux/macOS server deployments can also pass `--system` with sudo
 ```
 
@@ -176,7 +176,7 @@ For server/homelab/Kubernetes deployments that already run containers, a prebuil
 ```bash
 # Install the CLI + start the Docker daemon on any host port (e.g. 8420)
 curl -fsSL https://raw.githubusercontent.com/QuixiAI/QuixiGate/main/install.sh | sh -s -- --docker --port 8420
-quixigate ui                       # Auto-detects port 8420, enables the Web UI, and opens your browser
+qg ui                       # Auto-detects port 8420, enables the Web UI, and opens your browser
 
 # Or run the container directly (append `serve --ui` to enable the UI on startup)
 docker run -d --name quixigate --restart unless-stopped \

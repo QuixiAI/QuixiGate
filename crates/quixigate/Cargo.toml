@@ -8,7 +8,7 @@ repository.workspace = true
 description = "Pure-Rust single-binary AI gateway for local models, coding subscriptions, and OpenRouter cloud burst"
 
 [[bin]]
-name = "quixigate"
+name = "qg"
 path = "src/main.rs"
 
 [features]
