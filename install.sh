@@ -211,14 +211,18 @@ if [ "$DOCKER_MODE" = "1" ] || [ "$DOCKER_MODE" = "true" ]; then
     PROBE_HOST="127.0.0.1"
   fi
   GW_URL="http://${PROBE_HOST}:${DOCKER_PORT}"
+  DATA_DIR="${QUIXIGATE_DATA_DIR:-$HOME/.quixigate}"
+  mkdir -p "$DATA_DIR"
+  printf '%s\n' "$GW_URL" > "${DATA_DIR}/gateway.url"
+
   printf '\nQuixiGate CLI installed and Docker daemon running at %s\n' "$GW_URL"
   if [ "$DOCKER_UI" = "1" ] || [ "$DOCKER_UI" = "true" ]; then
     printf '  Web UI  : %s/ui\n' "$GW_URL"
   else
-    printf '  Web UI  : quixigate ui enable --gateway %s\n' "$GW_URL"
+    printf '  Web UI  : quixigate ui\n'
   fi
   printf '  Logs    : docker logs -f %s\n' "$DOCKER_NAME"
   printf '  Status  : docker exec -it %s quixigate status\n' "$DOCKER_NAME"
 else
-  printf '\nQuickstart:\n  quixigate serve\n  quixigate ui enable\n  quixigate login openrouter\n'
+  printf '\nQuickstart:\n  quixigate serve\n  quixigate ui\n  quixigate login openrouter\n'
 fi

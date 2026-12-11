@@ -173,13 +173,17 @@ if ($env:QUIXIGATE_DOCKER -eq "1" -or $env:QUIXIGATE_DOCKER -eq "true") {
 
     $ProbeHost = if ($DockerBind -eq "0.0.0.0" -or $DockerBind -eq "::") { "127.0.0.1" } else { $DockerBind }
     $GwUrl = "http://${ProbeHost}:${DockerPort}"
+    $DataDir = if ($env:QUIXIGATE_DATA_DIR) { $env:QUIXIGATE_DATA_DIR } else { Join-Path $HOME ".quixigate" }
+    New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
+    Set-Content -Path (Join-Path $DataDir "gateway.url") -Value $GwUrl -Encoding UTF8
+
     Write-Host "`nQuixiGate CLI installed and Docker daemon running at $GwUrl"
     if ($DockerUi) {
         Write-Host "  Web UI  : $GwUrl/ui"
     } else {
-        Write-Host "  Web UI  : quixigate ui enable --gateway $GwUrl"
+        Write-Host "  Web UI  : quixigate ui"
     }
     Write-Host "  Logs    : docker logs -f $DockerName"
 } else {
-    Write-Host "`nQuickstart:`n  quixigate serve`n  quixigate ui enable`n  quixigate login openrouter"
+    Write-Host "`nQuickstart:`n  quixigate serve`n  quixigate ui`n  quixigate login openrouter"
 }

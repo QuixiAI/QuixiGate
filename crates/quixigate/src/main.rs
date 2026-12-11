@@ -211,19 +211,13 @@ enum Commands {
         gateway: String,
     },
 
-    /// Enable, disable, check, or open the embedded `/ui` Web UI on a local or Docker gateway.
+    /// Enable and open the embedded `/ui` Web UI in your browser (or `enable` / `disable` / `status`).
     Ui {
         #[command(subcommand)]
         action: Option<UiAction>,
-        /// Target QuixiGate gateway URL (e.g. `http://127.0.0.1:8420`).
-        #[arg(
-            short = 'g',
-            long,
-            global = true,
-            default_value = "http://127.0.0.1:4000",
-            env = "QUIXIGATE_URL"
-        )]
-        gateway: String,
+        /// Target QuixiGate gateway URL (auto-detects installed Docker/daemon port if omitted).
+        #[arg(short = 'g', long, global = true, env = "QUIXIGATE_URL")]
+        gateway: Option<String>,
         /// Optional Master Key for remote or `--require-auth` gateways.
         #[arg(short = 'k', long, global = true, env = "QUIXIGATE_MASTER_KEY")]
         key: Option<String>,
@@ -337,6 +331,26 @@ fn resolve_data_dir(cli_dir: Option<PathBuf>) -> PathBuf {
         return base.home_dir().join(quixigate_core::brand::DATA_DIR_NAME);
     }
     PathBuf::from(quixigate_core::brand::DATA_DIR_NAME)
+}
+
+fn resolve_gateway_url(data_dir: &Path, explicit: Option<&str>) -> String {
+    if let Some(url) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        return url.to_owned();
+    }
+    if let Ok(raw) = std::fs::read_to_string(data_dir.join("gateway.url")) {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_owned();
+        }
+    }
+    if let Some(state) = daemon::load_daemon_state(data_dir) {
+        return format!(
+            "http://{}:{}",
+            daemon::probe_host_for_bind(&state.host),
+            state.port
+        );
+    }
+    "http://127.0.0.1:4000".to_owned()
 }
 
 fn open_db(data_dir: &Path) -> anyhow::Result<(Vault, Database)> {
@@ -585,10 +599,11 @@ async fn main() -> anyhow::Result<()> {
             gateway,
             key,
         } => {
+            let resolved_gw = resolve_gateway_url(&data_dir, gateway.as_deref());
             cmd_ui(
                 &data_dir,
-                action.unwrap_or(UiAction::Status),
-                &gateway,
+                action.unwrap_or(UiAction::Open),
+                &resolved_gw,
                 key.as_deref(),
             )
             .await?;

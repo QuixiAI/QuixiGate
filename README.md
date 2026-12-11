@@ -33,7 +33,8 @@ irm https://raw.githubusercontent.com/QuixiAI/QuixiGate/main/install.ps1 | iex
 **Install CLI + run as a Docker daemon (no source code required — change `8420` to any port):**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/QuixiAI/QuixiGate/main/install.sh | sh -s -- --docker --port 8420 --ui
+curl -fsSL https://raw.githubusercontent.com/QuixiAI/QuixiGate/main/install.sh | sh -s -- --docker --port 8420
+quixigate ui
 ```
 
 **Start & run:**
@@ -144,8 +145,7 @@ All operations are API-driven, including full LiteLLM-compatible control-plane p
 Toggle or open the embedded Command Center live from the CLI:
 
 ```bash
-quixigate ui enable                # Enable live on http://127.0.0.1:4000/ui
-quixigate ui open                  # Enable (if needed) and open in browser
+quixigate ui                       # Enable the Web UI and open it in your browser
 quixigate ui disable               # Switch back to headless Management API mode
 ```
 
@@ -174,8 +174,9 @@ quixigate service install --print
 For server/homelab/Kubernetes deployments that already run containers, a prebuilt multi-arch (`linux/amd64` & `linux/arm64`) image is published to GHCR—no source code download required:
 
 ```bash
-# Install the CLI + start the Docker daemon on any host port (e.g. 8420) with the UI enabled
-curl -fsSL https://raw.githubusercontent.com/QuixiAI/QuixiGate/main/install.sh | sh -s -- --docker --port 8420 --ui
+# Install the CLI + start the Docker daemon on any host port (e.g. 8420)
+curl -fsSL https://raw.githubusercontent.com/QuixiAI/QuixiGate/main/install.sh | sh -s -- --docker --port 8420
+quixigate ui                       # Auto-detects port 8420, enables the Web UI, and opens your browser
 
 # Or run the container directly (append `serve --ui` to enable the UI on startup)
 docker run -d --name quixigate --restart unless-stopped \
@@ -185,11 +186,6 @@ docker run -d --name quixigate --restart unless-stopped \
 
 # Or with Docker Compose
 QUIXIGATE_PORT=8420 docker compose up -d
-
-# Toggle or open the Web UI anytime with the CLI (no curl needed)
-quixigate ui enable --gateway http://127.0.0.1:8420
-quixigate ui open   --gateway http://127.0.0.1:8420
-# (For remote or `--require-auth` gateways, pass `--key <MASTER_KEY>` or set `QUIXIGATE_MASTER_KEY`.)
 ```
 
 *(See [`Dockerfile`](Dockerfile) and [`docker-compose.yml`](docker-compose.yml) to customize bind address, `QUIXIGATE_MASTER_KEY`, or host-side local runtime URLs.)*
