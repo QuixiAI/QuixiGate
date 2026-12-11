@@ -181,9 +181,14 @@ docker run -d --name quixigate --restart unless-stopped \
 
 # Or with Docker Compose
 QUIXIGATE_PORT=8420 docker compose up -d
+
+# Enable the embedded Web UI live once Docker is running, then open http://127.0.0.1:8420/ui
+curl -X POST http://127.0.0.1:8420/api/admin/ui/enable
+# (If running with `--require-auth` or from a remote host, add:
+#  -H "Authorization: Bearer <MASTER_KEY>" — see `docker logs quixigate` for the auto-generated key)
 ```
 
-*(See [`Dockerfile`](Dockerfile) and [`docker-compose.yml`](docker-compose.yml) to customize bind address, `QUIXIGATE_MASTER_KEY`, or host-side local runtime URLs.)*
+*(You can also enable the UI at container startup by appending `serve --ui` to `docker run`. See [`Dockerfile`](Dockerfile) and [`docker-compose.yml`](docker-compose.yml) to customize bind address, `QUIXIGATE_MASTER_KEY`, or host-side local runtime URLs.)*
 
 ## How Traffic Flows
 
