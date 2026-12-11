@@ -2,6 +2,7 @@
   "name": "quixigate-ui",
   "private": true,
   "version": "0.1.0",
+  "author": "Eric Hartford <eric@quixi.ai>",
   "license": "MIT",
   "type": "module",
   "scripts": {
