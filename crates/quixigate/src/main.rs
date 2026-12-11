@@ -16,7 +16,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 use directories::BaseDirs;
 #[cfg(feature = "subscription-oauth")]
 use quixigate_auth::providers::validate_anthropic_setup_token;
@@ -56,6 +56,16 @@ struct Cli {
 
     #[command(subcommand)]
     command: Commands,
+}
+
+#[derive(Args, Debug, Clone, Default)]
+struct GatewayTargetArgs {
+    /// Target QuixiGate gateway URL (auto-detects installed Docker/daemon port if omitted).
+    #[arg(short = 'g', long, global = true, env = "QUIXIGATE_URL")]
+    gateway: Option<String>,
+    /// Optional Master Key for remote or `--require-auth` gateways.
+    #[arg(short = 'k', long, global = true, env = "QUIXIGATE_MASTER_KEY")]
+    key: Option<String>,
 }
 
 #[derive(Subcommand, Debug)]
@@ -156,15 +166,18 @@ enum Commands {
     },
 
     /// Display seat health, subscription quota windows, local runtimes, and `NanoUsd` savings.
-    Status,
+    Status {
+        #[command(flatten)]
+        target: GatewayTargetArgs,
+    },
 
     /// Launch a coding CLI (`claude`, `codex`, `gemini`, `opencode`) wired to QuixiGate via scoped child-process env vars only (zero dotfile mutation).
     Run {
         /// Target agent (`claude`, `codex`, `gemini`, `opencode`, or binary path).
         agent: String,
-        /// Existing QuixiGate URL (starts an ephemeral in-process gateway if unreachable).
-        #[arg(long, default_value = "http://127.0.0.1:4000", env = "QUIXIGATE_URL")]
-        gateway: String,
+        /// Existing QuixiGate URL (auto-detects installed Docker/daemon port; starts ephemeral gateway if unreachable).
+        #[arg(long, env = "QUIXIGATE_URL")]
+        gateway: Option<String>,
         /// Optional model override passed to the child environment.
         #[arg(short, long)]
         model: Option<String>,
@@ -188,45 +201,48 @@ enum Commands {
         all: bool,
         #[arg(short, long, default_value_t = 40)]
         limit: usize,
+        #[command(flatten)]
+        target: GatewayTargetArgs,
     },
 
     /// Manage `sk-qx-...` virtual keys, budgets, and zero-downtime key rotation.
     Keys {
         #[command(subcommand)]
         action: KeysAction,
+        #[command(flatten)]
+        target: GatewayTargetArgs,
     },
 
     /// Export or import declarative TOML / YAML gateway config with `${ENV}` expansion.
     Config {
         #[command(subcommand)]
         action: ConfigAction,
+        #[command(flatten)]
+        target: GatewayTargetArgs,
     },
 
     /// Manage 1-click Local/Subscription -> OpenRouter Cloud Burst mode and attribution headers.
     Burst {
         #[command(subcommand)]
         action: Option<BurstAction>,
-        /// Live gateway URL to hot-reload settings if running.
-        #[arg(long, default_value = "http://127.0.0.1:4000", env = "QUIXIGATE_URL")]
-        gateway: String,
+        #[command(flatten)]
+        target: GatewayTargetArgs,
     },
 
     /// Enable and open the embedded `/ui` Web UI in your browser (or `enable` / `disable` / `status`).
     Ui {
         #[command(subcommand)]
         action: Option<UiAction>,
-        /// Target QuixiGate gateway URL (auto-detects installed Docker/daemon port if omitted).
-        #[arg(short = 'g', long, global = true, env = "QUIXIGATE_URL")]
-        gateway: Option<String>,
-        /// Optional Master Key for remote or `--require-auth` gateways.
-        #[arg(short = 'k', long, global = true, env = "QUIXIGATE_MASTER_KEY")]
-        key: Option<String>,
+        #[command(flatten)]
+        target: GatewayTargetArgs,
     },
 
     /// Run self-diagnostics on vault permissions, SQLite WAL health, seats, and local ports.
     Doctor {
         #[arg(long, default_value_t = 4000)]
         port: u16,
+        #[command(flatten)]
+        target: GatewayTargetArgs,
     },
 
     #[cfg(feature = "demo")]
@@ -351,6 +367,86 @@ fn resolve_gateway_url(data_dir: &Path, explicit: Option<&str>) -> String {
         );
     }
     "http://127.0.0.1:4000".to_owned()
+}
+
+struct AdminApi {
+    base_url: String,
+    bearer_key: Option<String>,
+    client: reqwest::Client,
+}
+
+impl AdminApi {
+    fn new(data_dir: &Path, target: &GatewayTargetArgs) -> anyhow::Result<Self> {
+        let base_url = resolve_gateway_url(data_dir, target.gateway.as_deref())
+            .trim_end_matches('/')
+            .to_owned();
+        let bearer_key = target
+            .key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .or_else(|| {
+                std::env::var("LITELLM_MASTER_KEY")
+                    .ok()
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+            });
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .build()?;
+        Ok(Self {
+            base_url,
+            bearer_key,
+            client,
+        })
+    }
+
+    /// Sends an authenticated JSON request to the live gateway.
+    /// Returns `Ok(Some(json))` on 2xx, `Ok(None)` if the gateway is unreachable (transport error),
+    /// and `Err` on HTTP 4xx/5xx responses (e.g. missing/invalid master key).
+    async fn request_json(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<serde_json::Value>,
+    ) -> anyhow::Result<Option<serde_json::Value>> {
+        let mut req = self
+            .client
+            .request(method, format!("{}{}", self.base_url, path));
+        if let Some(ref k) = self.bearer_key {
+            req = req.bearer_auth(k);
+        }
+        if let Some(b) = body {
+            req = req.json(&b);
+        }
+        match req.send().await {
+            Ok(resp) if resp.status().is_success() => {
+                let text = resp.text().await.unwrap_or_default();
+                if text.trim().is_empty() {
+                    Ok(Some(serde_json::Value::Null))
+                } else {
+                    Ok(Some(serde_json::from_str(&text)?))
+                }
+            }
+            Ok(resp)
+                if resp.status() == reqwest::StatusCode::UNAUTHORIZED
+                    || resp.status() == reqwest::StatusCode::FORBIDDEN =>
+            {
+                bail!(
+                    "Gateway at {} rejected authentication ({}). Pass `--key <MASTER_KEY>` or set `QUIXIGATE_MASTER_KEY`.",
+                    self.base_url,
+                    resp.status()
+                );
+            }
+            Ok(resp) => {
+                let status = resp.status();
+                let text = resp.text().await.unwrap_or_default();
+                bail!("Gateway at {} returned {status}: {text}", self.base_url);
+            }
+            Err(_) => Ok(None),
+        }
+    }
 }
 
 fn open_db(data_dir: &Path) -> anyhow::Result<(Vault, Database)> {
@@ -549,9 +645,8 @@ async fn main() -> anyhow::Result<()> {
             )
             .await?;
         }
-        Commands::Status => {
-            let (vault, db) = open_db(&data_dir)?;
-            cmd_status(&data_dir, &vault, &db).await?;
+        Commands::Status { target } => {
+            cmd_status(&data_dir, &target).await?;
         }
         Commands::Run {
             agent,
@@ -560,10 +655,11 @@ async fn main() -> anyhow::Result<()> {
             key,
             args,
         } => {
+            let resolved_gw = resolve_gateway_url(&data_dir, gateway.as_deref());
             let code = cmd_run(
                 &data_dir,
                 &agent,
-                &gateway,
+                &resolved_gw,
                 model.as_deref(),
                 key.as_deref(),
                 &args,
@@ -578,38 +674,41 @@ async fn main() -> anyhow::Result<()> {
             sync,
             all,
             limit,
+            target,
         } => {
-            let (_vault, db) = open_db(&data_dir)?;
-            cmd_models(&db, query.as_deref(), sync, all, limit).await?;
+            let resolved_gw = resolve_gateway_url(&data_dir, target.gateway.as_deref());
+            cmd_models(
+                &data_dir,
+                query.as_deref(),
+                sync,
+                all,
+                limit,
+                &resolved_gw,
+                target.key.as_deref(),
+            )
+            .await?;
         }
-        Commands::Keys { action } => {
-            let (_vault, db) = open_db(&data_dir)?;
-            cmd_keys(&db, action)?;
+        Commands::Keys { action, target } => {
+            cmd_keys(&data_dir, action, &target).await?;
         }
-        Commands::Config { action } => {
-            let (_vault, db) = open_db(&data_dir)?;
-            cmd_config(&db, action)?;
+        Commands::Config { action, target } => {
+            cmd_config(&data_dir, action, &target).await?;
         }
-        Commands::Burst { action, gateway } => {
-            let (_vault, db) = open_db(&data_dir)?;
-            cmd_burst(&db, action.unwrap_or(BurstAction::Status), &gateway).await?;
+        Commands::Burst { action, target } => {
+            cmd_burst(&data_dir, action.unwrap_or(BurstAction::Status), &target).await?;
         }
-        Commands::Ui {
-            action,
-            gateway,
-            key,
-        } => {
-            let resolved_gw = resolve_gateway_url(&data_dir, gateway.as_deref());
+        Commands::Ui { action, target } => {
+            let resolved_gw = resolve_gateway_url(&data_dir, target.gateway.as_deref());
             cmd_ui(
                 &data_dir,
                 action.unwrap_or(UiAction::Open),
                 &resolved_gw,
-                key.as_deref(),
+                target.key.as_deref(),
             )
             .await?;
         }
-        Commands::Doctor { port } => {
-            cmd_doctor(&data_dir, port).await?;
+        Commands::Doctor { port, target } => {
+            cmd_doctor(&data_dir, port, &target).await?;
         }
     }
 
@@ -1550,52 +1649,95 @@ async fn cmd_login(db: Database, mut opts: LoginOptions) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn cmd_status(data_dir: &Path, vault: &Vault, db: &Database) -> anyhow::Result<()> {
-    let metrics = db.get_dashboard_metrics()?;
-    let creds = db.list_credentials()?;
-    let scanner = LocalRuntimeScanner::new();
-    sync_local_scanner_from_db(db, &scanner);
-    scanner.scan_all().await;
-    let locals = scanner.list_statuses();
+async fn cmd_status(data_dir: &Path, target: &GatewayTargetArgs) -> anyhow::Result<()> {
+    let api = AdminApi::new(data_dir, target)?;
+    let (metrics, creds, locals, vault_label, live_gateway) = if let Some(overview) = api
+        .request_json(reqwest::Method::GET, "/api/admin/overview", None)
+        .await?
+    {
+        let metrics: quixigate_db::DashboardMetrics =
+            serde_json::from_value(overview.get("metrics").cloned().unwrap_or_default())
+                .context("invalid metrics payload from gateway")?;
+        let creds: Vec<quixigate_core::CredentialRecord> =
+            serde_json::from_value(overview.get("credentials").cloned().unwrap_or_default())
+                .unwrap_or_default();
+        let locals: Vec<quixigate_core::LocalRuntimeStatus> =
+            serde_json::from_value(overview.get("local_runtimes").cloned().unwrap_or_default())
+                .unwrap_or_default();
+        let ui_enabled = overview
+            .get("ui_enabled")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        (
+            metrics,
+            creds,
+            locals,
+            format!("live gateway ({}, ui={ui_enabled})", api.base_url),
+            Some(api.base_url.clone()),
+        )
+    } else {
+        let (vault, db) = open_db(data_dir)?;
+        let metrics = db.get_dashboard_metrics()?;
+        let creds = db.list_credentials()?;
+        let scanner = LocalRuntimeScanner::new();
+        sync_local_scanner_from_db(&db, &scanner);
+        scanner.scan_all().await;
+        let locals = scanner.list_statuses();
+        (
+            metrics,
+            creds,
+            locals,
+            vault.source().as_str().to_owned(),
+            None,
+        )
+    };
 
-    println!("QuixiGate Status ({})", data_dir.display());
-    match daemon::inspect_daemon(data_dir).await {
-        daemon::DaemonInspection::Running { state, healthy } => {
-            println!(
-                "  Background Daemon  : RUNNING (PID {}, http://{}:{}, {})",
-                state.pid,
-                daemon::probe_host_for_bind(&state.host),
-                state.port,
-                if healthy { "healthy" } else { "unresponsive" }
-            );
-        }
-        daemon::DaemonInspection::Stale { state } => {
-            println!(
-                "  Background Daemon  : stopped (stale PID {} — run `quixigate start`)",
-                state.pid
-            );
-        }
-        daemon::DaemonInspection::Stopped => {
-            if let Some(svc) = service::detect_installed_service(data_dir) {
+    if let Some(gw) = &live_gateway {
+        println!("QuixiGate Status ({gw})");
+    } else {
+        println!("QuixiGate Status ({})", data_dir.display());
+    }
+    if let Some(gw) = &live_gateway {
+        println!("  Gateway API        : RUNNING ({gw})");
+    } else {
+        match daemon::inspect_daemon(data_dir).await {
+            daemon::DaemonInspection::Running { state, healthy } => {
                 println!(
-                    "  OS Service         : {} ({} {}, {})",
-                    if svc.active {
-                        "RUNNING"
-                    } else {
-                        "installed/stopped"
-                    },
-                    svc.manager,
-                    svc.scope,
-                    svc.definition_path.display()
+                    "  Background Daemon  : RUNNING (PID {}, http://{}:{}, {})",
+                    state.pid,
+                    daemon::probe_host_for_bind(&state.host),
+                    state.port,
+                    if healthy { "healthy" } else { "unresponsive" }
                 );
-            } else {
+            }
+            daemon::DaemonInspection::Stale { state } => {
                 println!(
-                    "  Background Daemon  : stopped (run `quixigate start` or `quixigate service install`)"
+                    "  Background Daemon  : stopped (stale PID {} — run `qg start`)",
+                    state.pid
                 );
+            }
+            daemon::DaemonInspection::Stopped => {
+                if let Some(svc) = service::detect_installed_service(data_dir) {
+                    println!(
+                        "  OS Service         : {} ({} {}, {})",
+                        if svc.active {
+                            "RUNNING"
+                        } else {
+                            "installed/stopped"
+                        },
+                        svc.manager,
+                        svc.scope,
+                        svc.definition_path.display()
+                    );
+                } else {
+                    println!(
+                        "  Background Daemon  : stopped (run `qg start` or `qg service install`)"
+                    );
+                }
             }
         }
     }
-    println!("  Vault Source       : {}", vault.source().as_str());
+    println!("  Vault Source       : {vault_label}");
     println!(
         "  24h Requests       : {} ({} cache hits, {:.1} tok/s)",
         metrics.total_requests_24h, metrics.cache_hits_24h, metrics.avg_tok_per_sec_24h
@@ -1897,56 +2039,189 @@ async fn cmd_run(
 }
 
 async fn cmd_models(
-    db: &Database,
+    data_dir: &Path,
     query: Option<&str>,
     sync: bool,
     all: bool,
     limit: usize,
+    gateway_url: &str,
+    master_key: Option<&str>,
 ) -> anyhow::Result<()> {
-    let catalog = ModelCatalog::embedded();
-    let http = reqwest::Client::new();
-    if sync {
-        let count = catalog.sync_from_url(&http, MODELS_DEV_URL).await?;
-        println!("Synced {count} models from {MODELS_DEV_URL}");
-    }
+    let gw = gateway_url.trim_end_matches('/');
+    let resolved_key = master_key
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| {
+            std::env::var("LITELLM_MASTER_KEY")
+                .ok()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+        });
 
-    let creds = db.list_credentials()?;
-    let configured_providers: std::collections::HashSet<String> = creds
-        .iter()
-        .filter(|c| c.enabled)
-        .map(|c| c.provider_id.clone())
-        .collect();
-    let openrouter_connected = configured_providers.contains("openrouter");
-
-    if openrouter_connected {
-        let refresher = CredentialRefresher::new(db.clone());
-        if let Some(or_seat) = creds
-            .iter()
-            .find(|c| c.enabled && c.provider_id == "openrouter")
-            && let Ok((fresh_rec, sec)) = refresher.ensure_fresh(&or_seat.id).await
-        {
-            let bearer = match sec {
-                CredentialSecret::ApiKey { key } => Some(key),
-                CredentialSecret::OpenRouterOidc { access, .. } => Some(access),
-                _ => None,
-            };
-            let base = fresh_rec
-                .base_url
-                .as_deref()
-                .filter(|u| !u.trim().is_empty())
-                .unwrap_or(openrouter_base_url_for_region(None));
-            let _ = catalog
-                .sync_openrouter(&http, base, bearer.as_deref())
-                .await;
+    let api_http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()?;
+    let authed_req = |method: reqwest::Method, path: &str| {
+        let mut req = api_http.request(method, format!("{gw}{path}"));
+        if let Some(ref k) = resolved_key {
+            req = req.bearer_auth(k);
         }
-    }
+        req
+    };
 
-    let scanner = LocalRuntimeScanner::new();
-    sync_local_scanner_from_db(db, &scanner);
-    scanner.scan_all().await;
-    let locals = scanner.list_statuses();
-    let all_models = catalog.list_models_with_context(&locals, openrouter_connected);
-    let routes = db.list_model_routes()?;
+    // Prefer the live gateway API so `qg models` / `qg models --sync` works seamlessly against
+    // Docker daemons, background services, and remote gateways without `docker exec`.
+    let live_attempt: Option<(
+        Vec<quixigate_router::catalog::CatalogModel>,
+        Vec<quixigate_core::ModelRoute>,
+        std::collections::HashSet<String>,
+    )> = 'live: {
+        if sync {
+            match authed_req(reqwest::Method::POST, "/api/admin/models/sync")
+                .send()
+                .await
+            {
+                Ok(resp) if resp.status().is_success() => {
+                    let body: serde_json::Value = resp.json().await.unwrap_or_default();
+                    let count = body
+                        .get("synced_models")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0);
+                    println!("Synced {count} models from {MODELS_DEV_URL} via {gw}");
+                    if let Ok(or_resp) =
+                        authed_req(reqwest::Method::POST, "/api/admin/openrouter/sync")
+                            .send()
+                            .await
+                        && or_resp.status().is_success()
+                    {
+                        let or_body: serde_json::Value = or_resp.json().await.unwrap_or_default();
+                        let or_models = or_body
+                            .get("synced_models")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0);
+                        let or_presets = or_body
+                            .get("synced_presets")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0);
+                        if or_models > 0 || or_presets > 0 {
+                            println!(
+                                "Synced {or_models} OpenRouter models & {or_presets} @presets via {gw}"
+                            );
+                        }
+                    }
+                }
+                Ok(resp)
+                    if resp.status() == reqwest::StatusCode::UNAUTHORIZED
+                        || resp.status() == reqwest::StatusCode::FORBIDDEN =>
+                {
+                    anyhow::bail!(
+                        "Gateway at {gw} rejected authentication ({}). Pass `--key <MASTER_KEY>` or set `QUIXIGATE_MASTER_KEY`.",
+                        resp.status()
+                    );
+                }
+                Ok(resp) => {
+                    let status = resp.status();
+                    let body = resp.text().await.unwrap_or_default();
+                    anyhow::bail!("Gateway at {gw} returned {status} on model sync: {body}");
+                }
+                Err(_) => break 'live None,
+            }
+        }
+
+        match authed_req(reqwest::Method::GET, "/api/admin/models")
+            .send()
+            .await
+        {
+            Ok(resp) if resp.status().is_success() => {
+                let body: serde_json::Value = resp.json().await?;
+                let models: Vec<quixigate_router::catalog::CatalogModel> = body
+                    .get("models")
+                    .cloned()
+                    .and_then(|v| serde_json::from_value(v).ok())
+                    .unwrap_or_default();
+                let routes: Vec<quixigate_core::ModelRoute> = body
+                    .get("routes")
+                    .cloned()
+                    .and_then(|v| serde_json::from_value(v).ok())
+                    .unwrap_or_default();
+                let creds: Vec<quixigate_core::CredentialRecord> = body
+                    .get("credentials")
+                    .cloned()
+                    .and_then(|v| serde_json::from_value(v).ok())
+                    .unwrap_or_default();
+                let configured_providers: std::collections::HashSet<String> = creds
+                    .into_iter()
+                    .filter(|c| c.enabled)
+                    .map(|c| c.provider_id)
+                    .collect();
+                Some((models, routes, configured_providers))
+            }
+            Ok(resp)
+                if resp.status() == reqwest::StatusCode::UNAUTHORIZED
+                    || resp.status() == reqwest::StatusCode::FORBIDDEN =>
+            {
+                anyhow::bail!(
+                    "Gateway at {gw} rejected authentication ({}). Pass `--key <MASTER_KEY>` or set `QUIXIGATE_MASTER_KEY`.",
+                    resp.status()
+                );
+            }
+            _ => None,
+        }
+    };
+
+    let (all_models, routes, configured_providers) = if let Some(live) = live_attempt {
+        live
+    } else {
+        let (_vault, db) = open_db(data_dir)?;
+        let catalog = ModelCatalog::embedded();
+        let http = reqwest::Client::new();
+        if sync {
+            let count = catalog.sync_from_url(&http, MODELS_DEV_URL).await?;
+            println!(
+                "Synced {count} models from {MODELS_DEV_URL} (offline; no live gateway at {gw})"
+            );
+        }
+
+        let creds = db.list_credentials()?;
+        let configured_providers: std::collections::HashSet<String> = creds
+            .iter()
+            .filter(|c| c.enabled)
+            .map(|c| c.provider_id.clone())
+            .collect();
+        let openrouter_connected = configured_providers.contains("openrouter");
+
+        if openrouter_connected {
+            let refresher = CredentialRefresher::new(db.clone());
+            if let Some(or_seat) = creds
+                .iter()
+                .find(|c| c.enabled && c.provider_id == "openrouter")
+                && let Ok((fresh_rec, sec)) = refresher.ensure_fresh(&or_seat.id).await
+            {
+                let bearer = match sec {
+                    CredentialSecret::ApiKey { key } => Some(key),
+                    CredentialSecret::OpenRouterOidc { access, .. } => Some(access),
+                    _ => None,
+                };
+                let base = fresh_rec
+                    .base_url
+                    .as_deref()
+                    .filter(|u| !u.trim().is_empty())
+                    .unwrap_or(openrouter_base_url_for_region(None));
+                let _ = catalog
+                    .sync_openrouter(&http, base, bearer.as_deref())
+                    .await;
+            }
+        }
+
+        let scanner = LocalRuntimeScanner::new();
+        sync_local_scanner_from_db(&db, &scanner);
+        scanner.scan_all().await;
+        let locals = scanner.list_statuses();
+        let all_models = catalog.list_models_with_context(&locals, openrouter_connected);
+        let routes = db.list_model_routes()?;
+        (all_models, routes, configured_providers)
+    };
 
     let routable_models: Vec<_> = all_models
         .into_iter()
@@ -2032,10 +2307,23 @@ async fn cmd_models(
     Ok(())
 }
 
-fn cmd_keys(db: &Database, action: KeysAction) -> anyhow::Result<()> {
+async fn cmd_keys(
+    data_dir: &Path,
+    action: KeysAction,
+    target: &GatewayTargetArgs,
+) -> anyhow::Result<()> {
+    let api = AdminApi::new(data_dir, target)?;
     match action {
         KeysAction::List => {
-            let keys = db.list_virtual_keys()?;
+            let keys: Vec<quixigate_core::VirtualKey> = if let Some(val) = api
+                .request_json(reqwest::Method::GET, "/api/admin/keys", None)
+                .await?
+            {
+                serde_json::from_value(val)?
+            } else {
+                let (_vault, db) = open_db(data_dir)?;
+                db.list_virtual_keys()?
+            };
             if keys.is_empty() {
                 println!("No virtual keys minted yet.");
                 return Ok(());
@@ -2076,54 +2364,167 @@ fn cmd_keys(db: &Database, action: KeysAction) -> anyhow::Result<()> {
             max_concurrent,
             allowed_models,
         } => {
-            let limit = match budget_usd {
-                Some(s) if !s.trim().is_empty() => Some(NanoUsd::parse_usd(&s)?),
-                _ => None,
-            };
-            let (vk, raw) = db.create_virtual_key(
-                &name,
-                &user,
-                team.as_deref(),
-                limit,
-                BudgetWindow::parse(&window),
-                rpm,
-                tpm,
-                max_concurrent,
-                &allowed_models,
-                None,
-                None,
-            )?;
-            println!("Created virtual key '{}' ({}):", vk.name, vk.id);
-            println!("  Secret Token (save now, shown once): {raw}");
+            let payload = serde_json::json!({
+                "name": name,
+                "user_id": user,
+                "team_id": team,
+                "budget_usd": budget_usd,
+                "budget_window": BudgetWindow::parse(&window),
+                "rpm_limit": rpm,
+                "tpm_limit": tpm,
+                "max_concurrent": max_concurrent,
+                "allowed_models": allowed_models,
+            });
+            if let Some(val) = api
+                .request_json(reqwest::Method::POST, "/api/admin/keys", Some(payload))
+                .await?
+            {
+                let key_name = val
+                    .pointer("/key/name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&name);
+                let key_id = val
+                    .pointer("/key/id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default();
+                let raw = val
+                    .get("secret_token")
+                    .or_else(|| val.get("raw_key"))
+                    .or_else(|| val.get("token"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default();
+                println!("Created virtual key '{key_name}' ({key_id}):");
+                println!("  Secret Token (save now, shown once): {raw}");
+            } else {
+                let (_vault, db) = open_db(data_dir)?;
+                let limit = match budget_usd {
+                    Some(s) if !s.trim().is_empty() => Some(NanoUsd::parse_usd(&s)?),
+                    _ => None,
+                };
+                let (vk, raw) = db.create_virtual_key(
+                    &name,
+                    &user,
+                    team.as_deref(),
+                    limit,
+                    BudgetWindow::parse(&window),
+                    rpm,
+                    tpm,
+                    max_concurrent,
+                    &allowed_models,
+                    None,
+                    None,
+                )?;
+                println!("Created virtual key '{}' ({}):", vk.name, vk.id);
+                println!("  Secret Token (save now, shown once): {raw}");
+            }
         }
         KeysAction::Rotate { id, grace_seconds } => {
-            let (vk, raw) = db.rotate_virtual_key(&id, grace_seconds)?;
-            println!(
-                "Rotated virtual key '{}' ({}) with {}s grace window:",
-                vk.name, vk.id, grace_seconds
-            );
-            println!("  New Secret Token: {raw}");
+            if let Some(val) = api
+                .request_json(
+                    reqwest::Method::POST,
+                    &format!("/api/admin/keys/{id}/rotate"),
+                    Some(serde_json::json!({ "grace_seconds": grace_seconds })),
+                )
+                .await?
+            {
+                let key_name = val
+                    .pointer("/key/name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&id);
+                let key_id = val
+                    .pointer("/key/id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&id);
+                let raw = val
+                    .get("secret_token")
+                    .or_else(|| val.get("raw_key"))
+                    .or_else(|| val.get("token"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default();
+                println!(
+                    "Rotated virtual key '{key_name}' ({key_id}) with {grace_seconds}s grace window:"
+                );
+                println!("  New Secret Token: {raw}");
+            } else {
+                let (_vault, db) = open_db(data_dir)?;
+                let (vk, raw) = db.rotate_virtual_key(&id, grace_seconds)?;
+                println!(
+                    "Rotated virtual key '{}' ({}) with {}s grace window:",
+                    vk.name, vk.id, grace_seconds
+                );
+                println!("  New Secret Token: {raw}");
+            }
         }
         KeysAction::Revoke { id } => {
-            let vk = db.revoke_virtual_key(&id)?;
-            println!("Revoked virtual key '{}' ({}).", vk.name, vk.id);
+            if let Some(val) = api
+                .request_json(
+                    reqwest::Method::POST,
+                    &format!("/api/admin/keys/{id}/revoke"),
+                    None,
+                )
+                .await?
+            {
+                let key_name = val
+                    .get("name")
+                    .or_else(|| val.pointer("/key/name"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&id);
+                let key_id = val
+                    .get("id")
+                    .or_else(|| val.pointer("/key/id"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&id);
+                println!("Revoked virtual key '{key_name}' ({key_id}).");
+            } else {
+                let (_vault, db) = open_db(data_dir)?;
+                let vk = db.revoke_virtual_key(&id)?;
+                println!("Revoked virtual key '{}' ({}).", vk.name, vk.id);
+            }
         }
         KeysAction::Delete { id } => {
-            db.delete_virtual_key(&id)?;
+            if api
+                .request_json(
+                    reqwest::Method::DELETE,
+                    &format!("/api/admin/keys/{id}"),
+                    None,
+                )
+                .await?
+                .is_none()
+            {
+                let (_vault, db) = open_db(data_dir)?;
+                db.delete_virtual_key(&id)?;
+            }
             println!("Deleted virtual key '{id}'.");
         }
     }
     Ok(())
 }
 
-fn cmd_config(db: &Database, action: ConfigAction) -> anyhow::Result<()> {
+async fn cmd_config(
+    data_dir: &Path,
+    action: ConfigAction,
+    target: &GatewayTargetArgs,
+) -> anyhow::Result<()> {
+    let api = AdminApi::new(data_dir, target)?;
     match action {
         ConfigAction::Export {
             format,
             include_secrets,
             output,
         } => {
-            let text = db.export_config(&format, include_secrets)?;
+            let path = format!(
+                "/api/admin/config/export?format={format}&include_secrets={include_secrets}"
+            );
+            let text =
+                if let Some(val) = api.request_json(reqwest::Method::GET, &path, None).await? {
+                    val.get("content")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .to_owned()
+                } else {
+                    let (_vault, db) = open_db(data_dir)?;
+                    db.export_config(&format, include_secrets)?
+                };
             if let Some(path) = output {
                 std::fs::write(&path, &text)?;
                 println!("Exported {format} config to {}", path.display());
@@ -2136,7 +2537,24 @@ fn cmd_config(db: &Database, action: ConfigAction) -> anyhow::Result<()> {
                 .with_context(|| format!("cannot read {}", path.display()))?;
             let ext_fmt =
                 format.or_else(|| path.extension().and_then(|e| e.to_str()).map(str::to_owned));
-            let count = db.import_config(&raw, ext_fmt.as_deref())?;
+            let count = if let Some(val) = api
+                .request_json(
+                    reqwest::Method::POST,
+                    "/api/admin/config/import",
+                    Some(serde_json::json!({
+                        "content": raw,
+                        "format": ext_fmt,
+                    })),
+                )
+                .await?
+            {
+                val.get("applied_items")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0) as usize
+            } else {
+                let (_vault, db) = open_db(data_dir)?;
+                db.import_config(&raw, ext_fmt.as_deref())?
+            };
             println!(
                 "Imported {count} configuration items from {}.",
                 path.display()
@@ -2146,9 +2564,26 @@ fn cmd_config(db: &Database, action: ConfigAction) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn cmd_doctor(data_dir: &Path, port: u16) -> anyhow::Result<()> {
+async fn cmd_doctor(data_dir: &Path, port: u16, target: &GatewayTargetArgs) -> anyhow::Result<()> {
     println!("QuixiGate Doctor — Diagnostic Report");
     println!("  Data Dir: {}", data_dir.display());
+    let api = AdminApi::new(data_dir, target)?;
+    if let Some(live) = api
+        .request_json(reqwest::Method::GET, "/api/admin/doctor", None)
+        .await?
+    {
+        let healthy = live
+            .get("ok")
+            .or_else(|| live.get("healthy"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        println!(
+            "  [OK] Live gateway API reachable at {} (healthy={healthy})",
+            api.base_url
+        );
+    } else {
+        println!("  [INFO] No live gateway reachable at {}", api.base_url);
+    }
 
     let (vault, db) = open_db(data_dir)?;
     let probe = vault.encrypt("doctor", b"quixigate-doctor-check")?;
@@ -2227,7 +2662,73 @@ async fn cmd_doctor(data_dir: &Path, port: u16) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn cmd_burst(db: &Database, action: BurstAction, gateway_url: &str) -> anyhow::Result<()> {
+async fn cmd_burst(
+    data_dir: &Path,
+    action: BurstAction,
+    target: &GatewayTargetArgs,
+) -> anyhow::Result<()> {
+    let api = AdminApi::new(data_dir, target)?;
+    let live_resp = match &action {
+        BurstAction::Enable { model } => {
+            let mut body = serde_json::json!({ "enabled": true });
+            if let Some(m) = model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                body["model"] = serde_json::Value::String(m.to_owned());
+            }
+            api.request_json(reqwest::Method::POST, "/api/admin/burst", Some(body))
+                .await?
+        }
+        BurstAction::Disable => {
+            api.request_json(reqwest::Method::POST, "/api/admin/burst/disable", None)
+                .await?
+        }
+        BurstAction::Status => {
+            api.request_json(reqwest::Method::GET, "/api/admin/burst", None)
+                .await?
+        }
+    };
+
+    if let Some(val) = live_resp {
+        let enabled = val
+            .get("enabled")
+            .or_else(|| val.get("openrouter_burst_enabled"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let model = val
+            .get("burst_model")
+            .or_else(|| val.get("openrouter_burst_model"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("openrouter/auto");
+        let or_seats = val
+            .get("openrouter_seats")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let app_title = val
+            .get("app_title")
+            .and_then(|v| v.as_str())
+            .unwrap_or("QuixiGate");
+        let app_url = val
+            .get("app_url")
+            .and_then(|v| v.as_str())
+            .unwrap_or("https://quixi.ai");
+        let state_label = if enabled { "ENABLED" } else { "DISABLED" };
+        println!(
+            "{} Cloud Burst: {state_label} ({})",
+            quixigate_core::brand::BRAND_NAME,
+            api.base_url
+        );
+        println!("  Burst Fallback Model : {model}");
+        println!("  OpenRouter Seats     : {or_seats} connected");
+        println!("  Attribution Headers  : X-Title: {app_title} | HTTP-Referer: {app_url}");
+        if enabled && or_seats == 0 {
+            println!(
+                "  [TIP] Run `{} login openrouter` to connect an OpenRouter seat for live burst failover.",
+                quixigate_core::brand::BIN_NAME
+            );
+        }
+        return Ok(());
+    }
+
+    let (_vault, db) = open_db(data_dir)?;
     let mut settings = db.get_settings()?;
     match &action {
         BurstAction::Enable { model } => {
@@ -2236,28 +2737,10 @@ async fn cmd_burst(db: &Database, action: BurstAction, gateway_url: &str) -> any
                 settings.openrouter_burst_model = m.to_owned();
             }
             db.update_settings(&settings)?;
-            let gw = gateway_url.trim_end_matches('/');
-            let _ = reqwest::Client::builder()
-                .timeout(Duration::from_millis(500))
-                .build()?
-                .post(format!("{gw}/api/admin/burst"))
-                .json(&serde_json::json!({
-                    "enabled": true,
-                    "burst_model": settings.openrouter_burst_model,
-                }))
-                .send()
-                .await;
         }
         BurstAction::Disable => {
             settings.openrouter_burst_enabled = false;
             db.update_settings(&settings)?;
-            let gw = gateway_url.trim_end_matches('/');
-            let _ = reqwest::Client::builder()
-                .timeout(Duration::from_millis(500))
-                .build()?
-                .post(format!("{gw}/api/admin/burst/disable"))
-                .send()
-                .await;
         }
         BurstAction::Status => {}
     }

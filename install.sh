@@ -228,7 +228,7 @@ if [ "$DOCKER_MODE" = "1" ] || [ "$DOCKER_MODE" = "true" ]; then
     printf '  Web UI  : qg ui\n'
   fi
   printf '  Logs    : docker logs -f %s\n' "$DOCKER_NAME"
-  printf '  Status  : docker exec -it %s qg status\n' "$DOCKER_NAME"
+  printf '  Status  : qg status\n'
 else
   printf '\nQuickstart:\n  qg serve\n  qg ui\n  qg login openrouter\n'
 fi

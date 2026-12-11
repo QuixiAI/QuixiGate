@@ -1959,7 +1959,7 @@ dependencies = [
 
 [[package]]
 name = "quixigate"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "anyhow",
  "axum",
@@ -1994,7 +1994,7 @@ dependencies = [
 
 [[package]]
 name = "quixigate-auth"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "anyhow",
  "axum",
@@ -2021,7 +2021,7 @@ dependencies = [
 
 [[package]]
 name = "quixigate-core"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "chrono",
  "serde",
@@ -2032,7 +2032,7 @@ dependencies = [
 
 [[package]]
 name = "quixigate-db"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "arc-swap",
  "argon2",
@@ -2059,7 +2059,7 @@ dependencies = [
 
 [[package]]
 name = "quixigate-providers"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "aisdk",
  "async-trait",
@@ -2086,7 +2086,7 @@ dependencies = [
 
 [[package]]
 name = "quixigate-proxy"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "aisdk",
  "anyhow",
@@ -2138,7 +2138,7 @@ dependencies = [
 
 [[package]]
 name = "quixigate-router"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "aisdk",
  "anyhow",
@@ -2172,7 +2172,7 @@ dependencies = [
 
 [[package]]
 name = "quixigate-telemetry"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "axum",
  "dashmap",
@@ -2191,7 +2191,7 @@ dependencies = [
 
 [[package]]
 name = "quixigate-vault"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
