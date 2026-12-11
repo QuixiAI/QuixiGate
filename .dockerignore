@@ -3,7 +3,6 @@ target/
 .github/
 .reference/
 .zvec-grep/
-assets/
 docs/
 ui/node_modules/
 ui/dist/

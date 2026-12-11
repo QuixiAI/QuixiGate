@@ -12,6 +12,7 @@ FROM rust:1-bookworm AS rust-builder
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
+COPY assets ./assets
 COPY --from=ui-builder /src/ui/dist ./ui/dist
 RUN cargo build --release --locked -p quixigate \
     && mkdir -p /data
