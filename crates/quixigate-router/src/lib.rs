@@ -46,8 +46,6 @@ use schemars::Schema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-const MAX_SERVER_TOOL_STEPS: usize = 5;
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClientToolSpec {
     pub name: String,
@@ -1310,10 +1308,9 @@ async fn run_non_streaming_steps(
     let mut total_cached = 0u64;
     let mut total_reasoning = 0u64;
     let mut total_out = 0u64;
-    let mut final_text = String::new();
     let mut final_reasoning = String::new();
 
-    for _step in 0..MAX_SERVER_TOOL_STEPS {
+    loop {
         let options = build_aisdk_options(model, req, &conversation, all_tools);
         let resp = model.generate_text(options.clone()).await?;
         if let Some(u) = &resp.usage {
@@ -1357,10 +1354,9 @@ async fn run_non_streaming_steps(
             }
         }
 
-        final_text = step_text;
         if step_server_calls.is_empty() || !step_client_calls.is_empty() {
             return Ok(NonStreamStepOutput {
-                text: final_text,
+                text: step_text,
                 reasoning: (!final_reasoning.is_empty()).then_some(final_reasoning),
                 tool_calls: step_client_calls,
                 input_tokens: total_in,
@@ -1400,16 +1396,6 @@ async fn run_non_streaming_steps(
             conversation.push(Message::Tool(tr));
         }
     }
-
-    Ok(NonStreamStepOutput {
-        text: final_text,
-        reasoning: (!final_reasoning.is_empty()).then_some(final_reasoning),
-        tool_calls: Vec::new(),
-        input_tokens: total_in,
-        cached_input_tokens: total_cached,
-        reasoning_tokens: total_reasoning,
-        output_tokens: total_out,
-    })
 }
 
 struct StreamDriver {
@@ -1473,10 +1459,7 @@ impl StreamDriver {
                 }
                 None => {
                     self.current_stream = None;
-                    if !self.pending_server_calls.is_empty()
-                        && self.client_tool_calls.is_empty()
-                        && self.step_count < MAX_SERVER_TOOL_STEPS
-                    {
+                    if !self.pending_server_calls.is_empty() && self.client_tool_calls.is_empty() {
                         self.step_count += 1;
                         let calls = std::mem::take(&mut self.pending_server_calls);
                         let opts = build_aisdk_options(
