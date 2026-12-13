@@ -7,6 +7,7 @@ mod daemon;
 #[cfg(feature = "demo")]
 mod demo_upstreams;
 mod service;
+mod update;
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -244,6 +245,10 @@ enum Commands {
         #[command(flatten)]
         target: GatewayTargetArgs,
     },
+
+    /// Update the `qg` CLI binary and any running QuixiGate Docker container or background service.
+    #[command(visible_alias = "upgrade")]
+    Update(update::UpdateArgs),
 
     #[cfg(feature = "demo")]
     #[command(hide = true, name = "__demo-upstreams")]
@@ -709,6 +714,9 @@ async fn main() -> anyhow::Result<()> {
         }
         Commands::Doctor { port, target } => {
             cmd_doctor(&data_dir, port, &target).await?;
+        }
+        Commands::Update(args) => {
+            update::cmd_update(&data_dir, &args).await?;
         }
     }
 

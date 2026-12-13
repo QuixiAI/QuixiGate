@@ -177,6 +177,7 @@ For server/homelab/Kubernetes deployments that already run containers, a prebuil
 # Install the CLI + start the Docker daemon on any host port (e.g. 8420)
 curl -fsSL https://raw.githubusercontent.com/QuixiAI/QuixiGate/main/install.sh | sh -s -- --docker --port 8420
 qg ui                       # Auto-detects port 8420, enables the Web UI, and opens your browser
+qg update                   # Self-update both `qg` CLI and the running Docker container/service in place
 
 # Or run the container directly (append `serve --ui` to enable the UI on startup)
 docker run -d --name quixigate --restart unless-stopped \
