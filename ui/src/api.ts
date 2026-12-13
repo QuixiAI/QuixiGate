@@ -314,7 +314,7 @@ export const api = {
       routes: ModelRoute[];
       credentials: CredentialRecord[];
       presets?: OpenRouterPreset[];
-    }>('/api/admin/models'),
+    }>('/api/admin/models?refresh=1'),
   syncModelsDev: (url?: string) =>
     requestJson<{ ok: boolean; synced_models: number }>('/api/admin/models/sync', {
       method: 'POST',

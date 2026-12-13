@@ -5,7 +5,8 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::time::Duration;
 
 use arc_swap::{ArcSwap, ArcSwapOption};
 use flate2::read::GzDecoder;
@@ -81,6 +82,8 @@ pub struct ModelCatalog {
     snapshot: Arc<ArcSwapOption<CatalogSnapshot>>,
     presets: Arc<ArcSwap<Vec<OpenRouterPreset>>>,
     generation: Arc<AtomicU64>,
+    last_synced_ms: Arc<AtomicI64>,
+    sync_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl ModelCatalog {
@@ -92,6 +95,8 @@ impl ModelCatalog {
             snapshot: Arc::new(ArcSwapOption::empty()),
             presets: Arc::new(ArcSwap::from_pointee(Vec::new())),
             generation: Arc::new(AtomicU64::new(1)),
+            last_synced_ms: Arc::new(AtomicI64::new(0)),
+            sync_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
@@ -127,8 +132,31 @@ impl ModelCatalog {
         if count > 0 {
             self.snapshot.store(Some(Arc::new(snap)));
             self.generation.fetch_add(1, Ordering::AcqRel);
+            self.last_synced_ms
+                .store(chrono::Utc::now().timestamp_millis(), Ordering::Release);
         }
         Ok(count)
+    }
+
+    /// Refreshes the catalog from `url` if at least `max_age_ms` have elapsed since the last
+    /// successful sync (or if never synced). Concurrent callers coalesce under `sync_lock`,
+    /// and network errors/timeouts fall back silently to the cached/embedded snapshot.
+    pub async fn sync_if_stale(&self, http: &reqwest::Client, url: &str, max_age_ms: i64) -> bool {
+        let now = chrono::Utc::now().timestamp_millis();
+        let last = self.last_synced_ms.load(Ordering::Acquire);
+        if last > 0 && now.saturating_sub(last) < max_age_ms {
+            return false;
+        }
+        let _guard = self.sync_lock.lock().await;
+        let now_after = chrono::Utc::now().timestamp_millis();
+        let last_after = self.last_synced_ms.load(Ordering::Acquire);
+        if last_after > 0 && now_after.saturating_sub(last_after) < max_age_ms {
+            return false;
+        }
+        matches!(
+            tokio::time::timeout(Duration::from_secs(4), self.sync_from_url(http, url)).await,
+            Ok(Ok(n)) if n > 0
+        )
     }
 
     pub fn list_presets(&self) -> Vec<OpenRouterPreset> {

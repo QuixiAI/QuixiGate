@@ -907,6 +907,34 @@ async fn cmd_serve(data_dir: &Path, args: &daemon::ServeArgs) -> anyhow::Result<
         });
     }
 
+    // Initial + periodic `models.dev` catalog sync (runs asynchronously after listener bind so
+    // `/health/liveness` responds immediately and newly released models stay fresh automatically).
+    {
+        let bg_state = state.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let _ = bg_state
+                .router
+                .catalog()
+                .sync_if_stale(bg_state.router.refresher().http(), MODELS_DEV_URL, 60_000)
+                .await;
+            let mut ticker = tokio::time::interval(Duration::from_secs(6 * 3600));
+            ticker.tick().await;
+            loop {
+                ticker.tick().await;
+                let _ = bg_state
+                    .router
+                    .catalog()
+                    .sync_if_stale(
+                        bg_state.router.refresher().http(),
+                        MODELS_DEV_URL,
+                        3_600_000,
+                    )
+                    .await;
+            }
+        });
+    }
+
     // Periodic OAuth subscription quota & OpenRouter credit/@preset sync (every 10m).
     {
         let bg_state = state.clone();

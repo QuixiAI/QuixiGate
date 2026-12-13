@@ -1229,17 +1229,58 @@ pub async fn post_openrouter_sync(
 
 // ── 4. Models, Smart Router & Local Runtimes ─────────────────────────────────
 
+#[derive(Debug, Default, Deserialize)]
+pub struct AdminModelsQuery {
+    pub refresh: Option<String>,
+}
+
 pub async fn get_admin_models(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Query(query): Query<AdminModelsQuery>,
 ) -> ApiResult<Json<Value>> {
     let _principal = authenticate_admin(&state, &headers, false)?;
-    let models = state.router.list_available_models();
-    let routes = state.db.list_model_routes()?;
+    let wants_refresh = query
+        .refresh
+        .as_deref()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
     let creds = state.db.list_credentials()?;
     let openrouter_connected = creds
         .iter()
         .any(|c| c.enabled && c.provider_id == "openrouter");
+    if wants_refresh {
+        // Refresh models.dev (throttled to 30s), local runtimes, and OpenRouter (if connected)
+        // in parallel with bounded timeouts so UI page refreshes always see newly released models.
+        let catalog = state.router.catalog();
+        let http = state.router.refresher().http();
+        let local_enabled = state
+            .db
+            .get_settings()
+            .map(|s| s.local_discovery_enabled)
+            .unwrap_or(true);
+        let sync_models_fut = catalog.sync_if_stale(http, MODELS_DEV_URL, 30_000);
+        let scan_local_fut = async {
+            if local_enabled {
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    state.router.local_scanner().scan_all(),
+                )
+                .await;
+            }
+        };
+        let sync_or_fut = async {
+            if openrouter_connected {
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_secs(4),
+                    sync_openrouter_for_state(&state),
+                )
+                .await;
+            }
+        };
+        let _ = tokio::join!(sync_models_fut, scan_local_fut, sync_or_fut);
+    }
+    let models = state.router.list_available_models();
+    let routes = state.db.list_model_routes()?;
     let presets = if openrouter_connected {
         state.router.catalog().list_presets()
     } else {
